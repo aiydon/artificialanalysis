@@ -14,7 +14,7 @@ interface DatasetMeta {
 }
 
 interface Totals {
-  pages?: number;
+  sources_ok?: number;
   datasets_ok?: number;
   records?: number;
   inserted?: number;
@@ -31,10 +31,19 @@ interface Run {
   totals: Totals | null;
 }
 
+interface SourceMeta {
+  id: string;
+  label: string;
+  group: string;
+  homepage: string;
+  cadence: string;
+}
+
 interface Summary {
   generated_at: string | null;
   last_run: Run | null;
   runs: Run[];
+  sources: SourceMeta[];
   datasets: DatasetMeta[];
   active: number;
 }
@@ -85,55 +94,53 @@ interface RunsResponse {
 type FlatRow = Record<string, unknown> & { _key: string; _last_changed: string };
 
 const Y_PRIORITY = [
-  "intelligenceIndex",
-  "weightedIndex",
-  "headlineValue",
-  "elo",
-  "qualityElo",
-  "aaSearchQualityIndex",
-  "bbaScore",
-  "outputSpeed",
-  "performance.outputSpeed",
-  "performance.medianGenerationTimeSeconds",
+  "eci",
+  "Average",
+  "overall",
+  "long_agentic",
+  "reasoning",
+  "coding",
+  "browser",
+  "data_analysis",
+  "research",
+  "design",
+  "performance",
+  "edi",
+  "score",
   "value",
 ];
 const X_PRIORITY = [
-  "price",
-  "price1mOutputTokens",
-  "price1mInputTokens",
-  "pricing.price1mOutputTokens",
-  "pricing.price1mInputTokens",
-  "pricePer1kImages",
-  "pricePerMinute",
-  "pricePer1mCharacters",
-  "pricePerHourInput",
-  "pricePer1kMinutes",
-  "costPerTask.total",
-  "timeToFirstToken",
-  "timeToFirstAudioSeconds",
-  "performance.timeToFirstToken",
-  "appearances",
+  "apiPrice",
+  "avg_cost_cny",
+  "input_price_cny",
+  "output_price_cny",
+  "input_price_per_million",
+  "output_price_per_million",
+  "inferenceSpeed",
+  "cost",
+  "responseTokenCost",
+  "thinkingTokenCost",
+  "rank",
 ];
 const NAME_PRIORITY = [
+  "model",
+  "Model",
+  "模型名称",
   "name",
+  "display_name",
   "shortName",
   "label",
-  "modelName",
-  "agentName",
-  "providerName",
-  "deviceKey",
-  "modelId",
-  "modelKey",
-  "systemKey",
+  "slug",
   "key",
 ];
 const CREATOR_PRIORITY = [
+  "org",
+  "Organization",
+  "organization",
+  "机构",
+  "creator",
   "modelCreatorName",
   "creator.name",
-  "host.name",
-  "creatorName",
-  "providerName",
-  "model.creator.name",
 ];
 interface ThemeColors {
   axis: string;
@@ -342,11 +349,7 @@ function renderKpis(): void {
       `+${(totals.inserted ?? 0).toLocaleString()} / ~${(totals.updated ?? 0).toLocaleString()}`,
       `${(totals.removed ?? 0).toLocaleString()} removed`,
     ],
-    [
-      "Last crawl",
-      `${totals.pages ?? 0} pages`,
-      `${run?.status === "ok" ? "all datasets ok" : "check runs"}`,
-    ],
+    ["Sources", `${summary.sources?.length ?? 0} sources`, `${visibleDatasets().length} datasets`],
   ];
   const box = el<HTMLElement>("#kpis");
   box.replaceChildren();
@@ -500,7 +503,7 @@ function renderOverview(): void {
           name: "inserted",
           type: "line",
           smooth: true,
-          showSymbol: false,
+          showSymbol: runs.length <= 2,
           data: runs.map((run) => run.totals?.inserted ?? 0),
           lineStyle: { width: 2, color: colors.palette[0] },
           itemStyle: { color: colors.palette[0] },
@@ -510,7 +513,7 @@ function renderOverview(): void {
           name: "updated",
           type: "line",
           smooth: true,
-          showSymbol: false,
+          showSymbol: runs.length <= 2,
           data: runs.map((run) => run.totals?.updated ?? 0),
           lineStyle: { width: 2, color: colors.palette[1] },
           itemStyle: { color: colors.palette[1] },
@@ -519,7 +522,7 @@ function renderOverview(): void {
           name: "removed",
           type: "line",
           smooth: true,
-          showSymbol: false,
+          showSymbol: runs.length <= 2,
           data: runs.map((run) => run.totals?.removed ?? 0),
           lineStyle: { width: 2, color: colors.palette[3] },
           itemStyle: { color: colors.palette[3] },
@@ -1061,6 +1064,7 @@ async function loadRuns(): Promise<void> {
             name: "inserted",
             type: "line",
             smooth: true,
+            showSymbol: runs.length <= 2,
             data: runs.map((run) => run.inserted),
             lineStyle: { color: colors.palette[0] },
             itemStyle: { color: colors.palette[0] },
@@ -1069,6 +1073,7 @@ async function loadRuns(): Promise<void> {
             name: "updated",
             type: "line",
             smooth: true,
+            showSymbol: runs.length <= 2,
             data: runs.map((run) => run.updated),
             lineStyle: { color: colors.palette[1] },
             itemStyle: { color: colors.palette[1] },
@@ -1077,6 +1082,7 @@ async function loadRuns(): Promise<void> {
             name: "removed",
             type: "line",
             smooth: true,
+            showSymbol: runs.length <= 2,
             data: runs.map((run) => run.removed),
             lineStyle: { color: colors.palette[3] },
             itemStyle: { color: colors.palette[3] },
@@ -1128,8 +1134,8 @@ function showOverview(): void {
   el<HTMLElement>("#view-leaderboard").hidden = true;
   el<HTMLElement>("#view-trends").hidden = true;
   el<HTMLElement>("#view-runs").hidden = true;
-  el<HTMLElement>("#title").textContent = "Artificial Analysis 数据总览";
-  el<HTMLElement>("#subtitle").textContent = "全站榜单增量抓取 · SQLite 只读视图";
+  el<HTMLElement>("#title").textContent = "AI 榜单增量归档";
+  el<HTMLElement>("#subtitle").textContent = "Epoch AI · OpenCompass · SuperCLUE · LiveBench";
   renderOverview();
   requestAnimationFrame(resizeCharts);
 }

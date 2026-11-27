@@ -12,9 +12,18 @@ interface DatasetMeta {
   last_changed?: string | null;
 }
 
+interface SourceMeta {
+  id: string;
+  label: string;
+  group: string;
+  homepage: string;
+  cadence: string;
+}
+
 interface Manifest {
   generated_at?: string;
   last_run?: unknown;
+  sources?: SourceMeta[];
   datasets: DatasetMeta[];
 }
 
@@ -39,10 +48,10 @@ interface HistoryRow {
 }
 
 const root = resolve(import.meta.dir, "../..");
-const dbPath = process.env.AA_DB ?? resolve(root, "data", "aa.db");
-const manifestPath = process.env.AA_MANIFEST ?? resolve(root, "data", "datasets.json");
-const port = Number(process.env.AA_PORT ?? process.env.PORT ?? 8501);
-const hostname = process.env.AA_HOST ?? "127.0.0.1";
+const dbPath = process.env.EVAL_DB ?? resolve(root, "data", "evals.db");
+const manifestPath = process.env.EVAL_MANIFEST ?? resolve(root, "data", "datasets.json");
+const port = Number(process.env.EVAL_PORT ?? process.env.PORT ?? 8501);
+const hostname = process.env.EVAL_HOST ?? "127.0.0.1";
 
 let db: Database;
 try {
@@ -134,6 +143,7 @@ async function summary(): Promise<Response> {
     generated_at: manifest?.generated_at ?? null,
     last_run: runs.length ? runs[runs.length - 1] : null,
     runs,
+    sources: manifest?.sources ?? [],
     datasets,
     active,
   });
@@ -231,5 +241,5 @@ const server = Bun.serve({
   },
 });
 
-console.log(`dashboard http://${server.hostname}:${server.port}`);
+console.log(`eval board http://${server.hostname}:${server.port}`);
 console.log(`db       ${dbPath}`);
