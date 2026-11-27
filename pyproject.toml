@@ -1,14 +1,16 @@
 [project]
-name = "aa-crawler"
-version = "0.2.0"
-description = "Leaderboard crawler for artificialanalysis.ai"
+name = "eval-crawler"
+version = "0.3.0"
+description = "Incremental archive of public AI leaderboards"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
     "click>=8.5.1",
     "httpx>=0.28",
+    "openpyxl>=3.1.5",
     "parsel>=1.12.1",
     "pydantic>=2.14.4",
+    "tenacity>=9.2.1",
     "tqdm>=4.70.1",
 ]
 
@@ -16,14 +18,14 @@ dependencies = [
 dev = ["pytest>=8.3"]
 
 [project.scripts]
-aa-crawler = "aa_crawler.cli:main"
+eval-crawler = "evalcrawler.cli:main"
 
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/aa_crawler"]
+packages = ["src/evalcrawler"]
 
 [tool.ruff]
 line-length = 100

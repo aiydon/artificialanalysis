@@ -6,19 +6,19 @@ from pathlib import Path
 import click
 
 from . import __version__
+from .collectors import SOURCES, dataset_names
 from .config import Settings, settings_from_env
 from .crawl import run_forever, run_once
-from .sources import SOURCES, dataset_names
 from .store import Store, export_latest, write_manifest
 
 
 @click.group(context_settings={"help_option_names": ["-h", "--help"]})
-@click.version_option(__version__, prog_name="aa-crawler")
+@click.version_option(__version__, prog_name="eval-crawler")
 @click.option("--data-dir", type=click.Path(path_type=Path), help="data directory (default: data)")
-@click.option("--proxy", help="HTTP(S) proxy; empty string disables AA_PROXY")
-@click.option("--timeout", type=float, help="request timeout in seconds")
+@click.option("--proxy", help="HTTP(S) proxy; empty string disables EVAL_PROXY")
+@click.option("--timeout", type=float, help="per-request timeout in seconds")
 @click.option("--retries", type=int, help="retry attempts per request")
-@click.option("--workers", type=int, help="parallel page downloads (default: 4)")
+@click.option("--workers", type=int, help="parallel sources (default: 4)")
 @click.pass_context
 def cli(
     ctx: click.Context,
@@ -28,7 +28,7 @@ def cli(
     retries: int | None,
     workers: int | None,
 ) -> None:
-    """Crawl artificialanalysis.ai leaderboards into SQLite."""
+    """Archive public AI leaderboards into an incremental SQLite database."""
     base = settings_from_env()
     ctx.obj = Settings(
         data_dir=data_dir or base.data_dir,
@@ -41,12 +41,14 @@ def cli(
     )
     if ctx.obj.workers < 1:
         raise click.BadParameter("must be at least 1", param_hint="--workers")
+    if ctx.obj.retries < 1:
+        raise click.BadParameter("must be at least 1", param_hint="--retries")
 
 
 @cli.command()
 @click.pass_obj
 def once(settings: Settings) -> None:
-    """Crawl every dataset once."""
+    """Crawl every source once."""
     store = Store(settings.db_path)
     try:
         report = run_once(settings, store)
@@ -60,7 +62,7 @@ def once(settings: Settings) -> None:
 
 
 @cli.command()
-@click.option("--interval", type=float, help="seconds between crawls (default: 7200)")
+@click.option("--interval", type=float, help="seconds between crawls (default: 14400)")
 @click.option("--jitter", type=float, help="random +/- fraction on the interval")
 @click.pass_obj
 def daemon(settings: Settings, interval: float | None, jitter: float | None) -> None:
@@ -86,7 +88,7 @@ def export(settings: Settings) -> None:
     store = Store(settings.db_path)
     try:
         written = export_latest(store, settings.export_dir, dataset_names())
-        write_manifest(store, settings.data_dir / "datasets.json", SOURCES)
+        write_manifest(store, settings.manifest_path, SOURCES)
     finally:
         store.close()
     click.echo(json.dumps(written, indent=2))
@@ -95,7 +97,7 @@ def export(settings: Settings) -> None:
 @cli.command()
 @click.pass_obj
 def stats(settings: Settings) -> None:
-    """Show the last run and active record counts."""
+    """Show the last run, active records and raw archive size."""
     store = Store(settings.db_path)
     try:
         click.echo(json.dumps(store.stats(), indent=2, ensure_ascii=False))
@@ -105,14 +107,12 @@ def stats(settings: Settings) -> None:
 
 @cli.command("datasets")
 def list_datasets() -> None:
-    """List datasets grouped by area."""
-    grouped: dict[str, list] = {}
+    """List sources and datasets."""
     for source in SOURCES:
-        grouped.setdefault(source.group, []).append(source)
-    for group, sources in grouped.items():
-        click.echo(f"[{group}]")
-        for source in sources:
-            click.echo(f"  {source.dataset:<34} {source.label}")
+        click.echo(f"[{source.group}] {source.label} · {source.cadence}")
+        for spec in source.datasets:
+            marker = "*" if spec.primary else " "
+            click.echo(f" {marker} {spec.dataset:<28} {spec.label}")
 
 
 @cli.command()
@@ -134,4 +134,4 @@ def history(settings: Settings, dataset: str, key: str, limit: int) -> None:
 
 
 def main() -> None:
-    cli(prog_name="aa-crawler")
+    cli(prog_name="eval-crawler")

@@ -9,13 +9,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
-from pydantic import BaseModel
-
-from .sources import Source
+from .models import DatasetBatch, DatasetStats, SourceSpec
+from .parsers import record_key
 
 log = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 SCHEMA = """
 PRAGMA journal_mode=WAL;
@@ -64,27 +63,28 @@ CREATE TABLE IF NOT EXISTS changes (
     payload TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS raw_files (
+    run_id INTEGER NOT NULL REFERENCES runs(id),
+    source TEXT NOT NULL,
+    dataset TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    path TEXT NOT NULL,
+    url TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    first_seen TEXT NOT NULL,
+    PRIMARY KEY (dataset, sha256)
+);
+
 CREATE INDEX IF NOT EXISTS changes_lookup ON changes (dataset, record_key, id);
 CREATE INDEX IF NOT EXISTS changes_time ON changes (dataset, id);
 CREATE INDEX IF NOT EXISTS records_active ON records (dataset, active);
+CREATE INDEX IF NOT EXISTS raw_files_source ON raw_files (source, first_seen);
 
 CREATE VIEW IF NOT EXISTS latest AS
 SELECT dataset, record_key, payload, first_seen, last_seen, last_changed
 FROM records
 WHERE active = 1;
 """
-
-
-class DatasetStats(BaseModel):
-    dataset: str
-    ok: bool = True
-    records: int = 0
-    inserted: int = 0
-    updated: int = 0
-    unchanged: int = 0
-    removed: int = 0
-    duration_ms: int = 0
-    error: str | None = None
 
 
 def flatten(value: Any, prefix: str = "") -> dict[str, Any]:
@@ -121,7 +121,7 @@ def _archive_legacy(path: Path) -> None:
         return
     backup = path.with_name(f"{path.stem}.legacy-{datetime.now():%Y%m%d%H%M%S}{path.suffix}")
     path.rename(backup)
-    log.warning("archived pre-incremental database to %s", backup)
+    log.warning("archived incompatible database to %s", backup)
 
 
 class Store:
@@ -142,20 +142,14 @@ class Store:
             cursor = self._db.execute("INSERT INTO runs (started_at) VALUES (?)", (started_at,))
         return int(cursor.lastrowid or 0)
 
-    def apply_dataset(
-        self,
-        run_id: int,
-        dataset: str,
-        rows: Iterable[tuple[str, dict[str, Any]]],
-        observed_at: str,
-    ) -> DatasetStats:
+    def apply_dataset(self, run_id: int, batch: DatasetBatch, observed_at: str) -> DatasetStats:
         started = datetime.now(timezone.utc)
-        unique = dict(rows)
+        unique = {record_key(record, batch.key): record for record in batch.records}
         existing = {
             row["record_key"]: (row["content_hash"], bool(row["active"]), row["payload"])
             for row in self._db.execute(
                 "SELECT record_key, content_hash, active, payload FROM records WHERE dataset = ?",
-                (dataset,),
+                (batch.dataset,),
             )
         }
 
@@ -191,7 +185,7 @@ class Store:
                 "(dataset, record_key, payload, content_hash, first_seen, last_seen,"
                 " last_changed, active) VALUES (?, ?, ?, ?, ?, ?, ?, 1)",
                 [
-                    (dataset, key, payload, digest, observed_at, observed_at, observed_at)
+                    (batch.dataset, key, payload, digest, observed_at, observed_at, observed_at)
                     for key, payload, digest in inserted
                 ],
             )
@@ -204,30 +198,48 @@ class Store:
                 " last_seen = excluded.last_seen, last_changed = excluded.last_changed,"
                 " active = 1",
                 [
-                    (dataset, key, payload, digest, observed_at, observed_at, observed_at)
+                    (batch.dataset, key, payload, digest, observed_at, observed_at, observed_at)
                     for key, payload, digest in updated
                 ],
             )
             self._db.executemany(
                 "UPDATE records SET last_seen = ? WHERE dataset = ? AND record_key = ?",
-                [(observed_at, dataset, key) for key in unchanged],
+                [(observed_at, batch.dataset, key) for key in unchanged],
             )
             for key, payload in removed:
                 self._db.execute(
                     "UPDATE records SET active = 0, last_changed = ? "
                     "WHERE dataset = ? AND record_key = ?",
-                    (observed_at, dataset, key),
+                    (observed_at, batch.dataset, key),
                 )
                 changes.append((key, observed_at, "remove", payload))
             self._db.executemany(
                 "INSERT INTO changes (run_id, dataset, record_key, observed_at, change, payload) "
                 "VALUES (?, ?, ?, ?, ?, ?)",
-                [(run_id, dataset, *change) for change in changes],
+                [(run_id, batch.dataset, *change) for change in changes],
+            )
+            self._db.executemany(
+                "INSERT OR IGNORE INTO raw_files "
+                "(run_id, source, dataset, sha256, path, url, size, first_seen) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    (
+                        run_id,
+                        ref.source,
+                        ref.dataset,
+                        ref.sha256,
+                        ref.path,
+                        ref.url,
+                        ref.size,
+                        observed_at,
+                    )
+                    for ref in batch.raw
+                ],
             )
 
         duration_ms = int((datetime.now(timezone.utc) - started).total_seconds() * 1000)
         stats = DatasetStats(
-            dataset=dataset,
+            dataset=batch.dataset,
             records=len(unique),
             inserted=len(inserted),
             updated=len(updated),
@@ -292,19 +304,24 @@ class Store:
         run = self._db.execute(
             "SELECT id, started_at, finished_at, status, totals FROM runs ORDER BY id DESC LIMIT 1"
         ).fetchone()
+        last_run = dict(run) if run else None
+        if last_run and isinstance(last_run.get("totals"), str):
+            last_run["totals"] = json.loads(last_run["totals"])
         datasets = [
             dict(row)
             for row in self._db.execute(
                 "SELECT dataset, COUNT(*) AS active FROM latest GROUP BY dataset ORDER BY dataset"
             )
         ]
-        last_run = dict(run) if run else None
-        if last_run and isinstance(last_run.get("totals"), str):
-            last_run["totals"] = json.loads(last_run["totals"])
+        raw = self._db.execute(
+            "SELECT source, COUNT(*) AS files, COALESCE(SUM(size), 0) AS bytes "
+            "FROM raw_files GROUP BY source ORDER BY source"
+        ).fetchall()
         return {
             "last_run": last_run,
             "active_records": sum(row["active"] for row in datasets),
             "datasets": datasets,
+            "raw_archive": [dict(row) for row in raw],
         }
 
 
@@ -354,8 +371,8 @@ def export_latest(store: Store, out_dir: Path, datasets: Iterable[str]) -> dict[
     return written
 
 
-def write_manifest(store: Store, path: Path, sources: Iterable[Source]) -> dict[str, Any]:
-    """Write the dataset catalog consumed by the Bun dashboard."""
+def write_manifest(store: Store, path: Path, sources: Iterable[SourceSpec]) -> dict[str, Any]:
+    """Write the catalog and source metadata consumed by the Bun dashboard."""
     counts = {
         row["dataset"]: (row["active"], row["last_changed"])
         for row in store._db.execute(
@@ -370,23 +387,36 @@ def write_manifest(store: Store, path: Path, sources: Iterable[Source]) -> dict[
     if run is not None:
         last_run = dict(run)
         last_run["totals"] = json.loads(last_run["totals"]) if last_run["totals"] else {}
+    source_rows = []
     datasets = []
     for source in sources:
-        active, changed = counts.get(source.dataset, (0, None))
-        datasets.append(
+        source_rows.append(
             {
-                "dataset": source.dataset,
-                "group": source.group,
+                "id": source.id,
                 "label": source.label,
-                "primary": source.primary,
-                "dashboard": source.dashboard,
-                "count": active,
-                "last_changed": changed,
+                "group": source.group,
+                "homepage": source.homepage,
+                "cadence": source.cadence,
             }
         )
+        for spec in source.datasets:
+            active, changed = counts.get(spec.dataset, (0, None))
+            datasets.append(
+                {
+                    "dataset": spec.dataset,
+                    "source": source.id,
+                    "group": source.group,
+                    "label": spec.label,
+                    "primary": spec.primary,
+                    "dashboard": spec.dashboard,
+                    "count": active,
+                    "last_changed": changed,
+                }
+            )
     payload = {
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "last_run": last_run,
+        "sources": source_rows,
         "datasets": datasets,
     }
     path.parent.mkdir(parents=True, exist_ok=True)
