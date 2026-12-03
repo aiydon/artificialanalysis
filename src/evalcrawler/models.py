@@ -108,18 +108,19 @@ class SourceReport(BaseModel):
     errors: tuple[str, ...] = ()
 
     def summary_line(self) -> str:
-        return " | ".join(
-            [
-                f"source {self.label}",
-                self.status,
-                f"{self.datasets_ok}/{self.datasets_total} datasets",
-                f"{self.records:,} records",
-                f"+{self.inserted:,} new",
-                f"~{self.updated:,} changed",
-                f"-{self.removed:,} removed",
-                f"{self.duration:.1f}s",
-            ]
-        )
+        parts = [
+            f"source {self.label}",
+            self.status,
+            f"{self.datasets_ok}/{self.datasets_total} datasets",
+            f"{self.records:,} records",
+            f"+{self.inserted:,} new",
+            f"~{self.updated:,} changed",
+            f"-{self.removed:,} removed",
+            f"{self.duration:.1f}s",
+        ]
+        if self.errors:
+            parts.append(f"error: {self.errors[0][:160]}")
+        return " | ".join(parts)
 
 
 class RunReport(BaseModel):

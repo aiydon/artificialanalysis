@@ -23,6 +23,7 @@ class Settings(BaseModel):
     workers: int = DEFAULT_WORKERS
     jitter: float = 0.1
     record_log_limit: int = DEFAULT_RECORD_LOG_LIMIT
+    record_events: bool = True
     sources: tuple[str, ...] = ()
 
     @property

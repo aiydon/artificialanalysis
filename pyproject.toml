@@ -13,7 +13,6 @@ dependencies = [
     "loguru>=0.7.3",
     "pyarrow>=26.0.1",
     "tenacity>=9.2.1",
-    "tqdm>=4.70.1",
 ]
 
 [dependency-groups]

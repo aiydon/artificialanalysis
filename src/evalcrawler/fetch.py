@@ -34,10 +34,10 @@ class RetryableStatus(RuntimeError):
         self.url = url
 
 
-def _before_sleep(retry_state: RetryCallState) -> None:
+def _before_sleep(retry_state: RetryCallState, enabled: bool) -> None:
     exc = retry_state.outcome.exception() if retry_state.outcome else None
-    logger.warning(
-        "retry {}/{} in {:.1f}s: {}",
+    message = "retry {}/{} in {:.1f}s: {}"
+    args = (
         retry_state.attempt_number,
         retry_state.retry_object.stop.max_attempt_number
         if hasattr(retry_state.retry_object.stop, "max_attempt_number")
@@ -45,6 +45,10 @@ def _before_sleep(retry_state: RetryCallState) -> None:
         retry_state.next_action.sleep if retry_state.next_action else 0,
         exc,
     )
+    if enabled:
+        logger.warning(message, *args)
+    else:
+        logger.debug(message, *args)
 
 
 class Fetcher:
@@ -56,6 +60,7 @@ class Fetcher:
         timeout: float,
         retries: int,
         transport: httpx.BaseTransport | None = None,
+        log_retries: bool = True,
     ) -> None:
         self._client = httpx.Client(
             proxy=proxy,
@@ -70,7 +75,7 @@ class Fetcher:
             stop=stop_after_attempt(max(1, retries + 1)),
             wait=wait_random_exponential(multiplier=1.5, max=45),
             retry=retry_if_exception_type((httpx.TransportError, RetryableStatus)),
-            before_sleep=_before_sleep,
+            before_sleep=lambda state: _before_sleep(state, log_retries),
             reraise=True,
         )
 

@@ -126,9 +126,10 @@ def daemon(settings: Settings, jitter: float | None) -> None:
         if jitter < 0 or jitter > 1:
             raise click.BadParameter("must be between 0 and 1", param_hint="--jitter")
         settings = settings.model_copy(update={"jitter": jitter})
+    settings = settings.model_copy(update={"record_events": False})
     store = Store(settings.db_path)
     try:
-        run_forever(settings, store, echo=logger.info)
+        run_forever(settings, store, echo=click.echo)
     except KeyboardInterrupt:
         logger.info("daemon stopped")
     finally:

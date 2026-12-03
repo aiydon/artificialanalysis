@@ -84,6 +84,7 @@ ORDER BY json_extract(payload,'$.rating') DESC LIMIT 10;"
 ```
 
 - 每个源整体完成后再输出一行 `source ...`，汇总该源下的全部数据集、记录、增删改、耗时和错误。
+- `make daemon` / `make start` 使用静默模式：每个源只输出这一行，不打印逐条记录、重试细节或进度条；全局再输出一行汇总。手动 `make crawl` 仍保留逐条明细。
 
 - 首轮数据量大，默认每个数据集最多打印 80 条新增，之后打印 `… N more inserts`；更新和删除不截断。
 - `--log-limit 0` 打印全部新增。
@@ -157,8 +158,7 @@ web/src/
 - **parsel**：Aider/SWE-bench HTML、Artificial Analysis Next.js flight payload。
 - **pyarrow**：LMArena 官方 parquet。
 - **openpyxl**：SuperCLUE XLSX。
-- **tqdm**：源级进度；后台自动关闭。
-- **loguru**：逐条变更、重试、错误日志。
+- **loguru**：手动抓取的逐条变更；daemon 模式下仅源级汇总。
 - **sqlite3**：增量写入、时点查询、source_state 调度。
 
 ## 限制
