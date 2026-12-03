@@ -1,16 +1,20 @@
 import * as echarts from "echarts";
 import type { EChartsType } from "echarts";
 
-type Tab = "leaderboard" | "trends" | "runs";
+type Tab = "leaderboard" | "timeline" | "trends" | "runs";
 
 interface DatasetMeta {
   dataset: string;
+  source?: string;
   group: string;
   label: string;
   primary: boolean;
   dashboard: boolean;
   count: number;
   last_changed: string | null;
+  last_run_at?: string | null;
+  last_status?: string | null;
+  last_error?: string | null;
 }
 
 interface Totals {
@@ -37,6 +41,19 @@ interface SourceMeta {
   group: string;
   homepage: string;
   cadence: string;
+  interval?: number;
+  proxy?: boolean;
+  last_attempt_at?: string | null;
+  last_success_at?: string | null;
+  next_due_at?: string | null;
+  last_error?: string | null;
+}
+
+interface Coverage {
+  total: number;
+  with_data: number;
+  missing: string[];
+  errored: Array<{ dataset: string; error?: string | null }>;
 }
 
 interface Summary {
@@ -46,6 +63,7 @@ interface Summary {
   sources: SourceMeta[];
   datasets: DatasetMeta[];
   active: number;
+  coverage?: Coverage;
 }
 
 interface RecordRow {
@@ -58,6 +76,7 @@ interface RecordRow {
 
 interface RecordsResponse {
   dataset: string;
+  as_of?: string | null;
   records: RecordRow[];
 }
 
@@ -91,12 +110,30 @@ interface RunsResponse {
   runs: DatasetRun[];
 }
 
+interface TimelineChange {
+  key: string;
+  observed_at: string;
+  change: string;
+  payload: Record<string, unknown>;
+}
+
+interface TimelineResponse {
+  dataset: string;
+  changes: TimelineChange[];
+}
+
 type FlatRow = Record<string, unknown> & { _key: string; _last_changed: string };
 
 const Y_PRIORITY = [
+  "intelligenceIndex",
   "eci",
   "Average",
   "overall",
+  "rating",
+  "pass@1",
+  "resolved",
+  "percent_correct",
+  "score",
   "long_agentic",
   "reasoning",
   "coding",
@@ -183,8 +220,11 @@ const state: {
   logX: boolean;
   showRaw: boolean;
   tab: Tab;
+  asOf: string;
   trendKey: string;
   trendMetric: string;
+  timelineKeys: string[];
+  timelineMetric: string;
 } = {
   summary: null,
   group: "overview",
@@ -201,8 +241,11 @@ const state: {
   logX: false,
   showRaw: false,
   tab: "leaderboard",
+  asOf: "",
   trendKey: "",
   trendMetric: "",
+  timelineKeys: [],
+  timelineMetric: "",
 };
 
 const charts = new Map<string, EChartsType>();
@@ -264,6 +307,13 @@ function formatValue(value: unknown): string {
   if (typeof value === "boolean") return value ? "✓" : "";
   if (Array.isArray(value)) return JSON.stringify(value);
   return String(value);
+}
+
+function formatInterval(seconds: number | undefined): string {
+  if (!seconds) return "—";
+  if (seconds % 86400 === 0) return `${seconds / 86400}d`;
+  if (seconds % 3600 === 0) return `${seconds / 3600}h`;
+  return `${Math.round(seconds / 60)}m`;
 }
 
 function formatTime(value: unknown): string {
@@ -341,15 +391,24 @@ function renderKpis(): void {
   if (!summary) return;
   const run = summary.last_run;
   const totals = run?.totals ?? {};
+  const coverage = summary.coverage;
   const cards: Array<[string, string, string]> = [
     ["Last run", formatTime(run?.finished_at ?? run?.started_at), run?.status ?? "—"],
-    ["Active records", summary.active.toLocaleString(), `${visibleDatasets().length} datasets`],
+    [
+      "Active records",
+      summary.active.toLocaleString(),
+      `${summary.sources?.length ?? 0} sources · ${visibleDatasets().length} visible / ${coverage?.total ?? visibleDatasets().length} datasets`,
+    ],
     [
       "New / changed",
       `+${(totals.inserted ?? 0).toLocaleString()} / ~${(totals.updated ?? 0).toLocaleString()}`,
       `${(totals.removed ?? 0).toLocaleString()} removed`,
     ],
-    ["Sources", `${summary.sources?.length ?? 0} sources`, `${visibleDatasets().length} datasets`],
+    [
+      "Data coverage",
+      coverage ? `${coverage.with_data}/${coverage.total}` : `${visibleDatasets().length}`,
+      coverage?.missing.length ? `${coverage.missing.length} missing` : "all datasets present",
+    ],
   ];
   const box = el<HTMLElement>("#kpis");
   box.replaceChildren();
@@ -547,7 +606,7 @@ function renderOverview(): void {
   const element = document.createElement("table");
   const head = document.createElement("thead");
   head.innerHTML =
-    "<tr><th>group</th><th>dataset</th><th>label</th><th>records</th><th>last changed</th></tr>";
+    "<tr><th>group</th><th>dataset</th><th>label</th><th>records</th><th>status</th><th>last changed</th><th>last run</th></tr>";
   const body = document.createElement("tbody");
   for (const dataset of datasets) {
     const tr = document.createElement("tr");
@@ -565,13 +624,56 @@ function renderOverview(): void {
     const count = document.createElement("td");
     count.className = "num";
     count.textContent = dataset.count.toLocaleString();
+    const statusCell = document.createElement("td");
+    const status = dataset.count > 0 ? "ok" : "missing";
+    statusCell.textContent = dataset.last_error
+      ? `${dataset.last_status ?? "error"}: ${dataset.last_error}`.slice(0, 80)
+      : status;
+    if (dataset.last_error) statusCell.title = dataset.last_error;
     const changed = document.createElement("td");
     changed.textContent = formatTime(dataset.last_changed);
-    tr.append(group, name, label, count, changed);
+    const lastRun = document.createElement("td");
+    lastRun.textContent = formatTime(dataset.last_run_at);
+    tr.append(group, name, label, count, statusCell, changed, lastRun);
     body.append(tr);
   }
   element.append(head, body);
   container.append(element);
+
+  const sourceBox = el<HTMLElement>("#sources-table");
+  sourceBox.replaceChildren();
+  const sources = summary.sources ?? [];
+  if (!sources.length) {
+    const empty = document.createElement("div");
+    empty.className = "empty";
+    empty.textContent = "还没有源状态，先运行 make crawl";
+    sourceBox.append(empty);
+    return;
+  }
+  const sourceTable = document.createElement("table");
+  sourceTable.innerHTML =
+    "<thead><tr><th>source</th><th>group</th><th>interval</th><th>last success</th><th>next due</th><th>proxy</th><th>error</th></tr></thead>";
+  const sourceBody = document.createElement("tbody");
+  for (const source of sources) {
+    const row = document.createElement("tr");
+    const values = [
+      source.label,
+      source.group,
+      formatInterval(source.interval),
+      formatTime(source.last_success_at),
+      formatTime(source.next_due_at),
+      source.proxy ? "yes" : "no",
+      source.last_error ? source.last_error.slice(0, 80) : "",
+    ];
+    for (const value of values) {
+      const cell = document.createElement("td");
+      cell.textContent = value;
+      row.append(cell);
+    }
+    sourceBody.append(row);
+  }
+  sourceTable.append(sourceBody);
+  sourceBox.append(sourceTable);
 }
 
 function fillGroupSelect(): void {
@@ -876,8 +978,9 @@ async function loadDataset(dataset: string, force = false, resetView = true): Pr
   const token = ++loadToken;
   setBusy(true);
   try {
+    const at = state.asOf ? `&at=${encodeURIComponent(state.asOf)}` : "";
     const data = await getJSON<RecordsResponse>(
-      `/api/records?dataset=${encodeURIComponent(dataset)}${force ? "&refresh=1" : ""}`,
+      `/api/records?dataset=${encodeURIComponent(dataset)}${force ? "&refresh=1" : ""}${at}`,
     );
     if (token !== loadToken) return;
     state.records = data.records;
@@ -899,15 +1002,150 @@ async function loadDataset(dataset: string, force = false, resetView = true): Pr
     const meta = state.summary?.datasets.find((item) => item.dataset === dataset);
     el<HTMLElement>("#title").textContent = meta?.label ?? dataset;
     el<HTMLElement>("#subtitle").textContent =
-      `${dataset} · ${state.flat.length.toLocaleString()} 条记录`;
+      `${dataset} · ${state.flat.length.toLocaleString()} 条记录` +
+      (data.as_of ? ` · 截至 ${formatTime(data.as_of)}` : "");
     fillMetricSelects(!resetView);
+    fillTimelineSelects(resetView);
     renderLeaderboard();
+    if (state.tab === "timeline") await loadTimeline();
     if (state.tab === "trends") await loadTrend();
     if (state.tab === "runs") await loadRuns();
   } catch (error) {
     toast(`读取 ${dataset} 失败: ${error instanceof Error ? error.message : error}`, true);
   } finally {
     setBusy(false);
+  }
+}
+
+function fillTimelineSelects(reset = false): void {
+  const metricSelect = el<HTMLSelectElement>("#timeline-metric");
+  metricSelect.replaceChildren();
+  for (const metric of state.numeric) {
+    const option = document.createElement("option");
+    option.value = metric;
+    option.textContent = metric;
+    metricSelect.append(option);
+  }
+  if (!state.numeric.length) {
+    state.timelineMetric = "";
+    metricSelect.disabled = true;
+    el<HTMLSelectElement>("#timeline-keys").replaceChildren();
+    return;
+  }
+  metricSelect.disabled = false;
+  if (!state.numeric.includes(state.timelineMetric)) {
+    state.timelineMetric = pick(state.numeric, Y_PRIORITY);
+  }
+  metricSelect.value = state.timelineMetric;
+
+  const score = (row: FlatRow): number => {
+    const value = toNumber(row[state.timelineMetric]);
+    return Number.isFinite(value) ? value : Number.NEGATIVE_INFINITY;
+  };
+  const ranked = [...state.flat].sort(
+    (a, b) => score(b) - score(a) || String(a[state.name]).localeCompare(String(b[state.name])),
+  );
+  const available = new Set(ranked.map((row) => row._key));
+  if (reset) state.timelineKeys = [];
+  state.timelineKeys = state.timelineKeys.filter((key) => available.has(key));
+  if (!state.timelineKeys.length) {
+    state.timelineKeys = ranked.slice(0, 8).map((row) => row._key);
+  }
+  const keySelect = el<HTMLSelectElement>("#timeline-keys");
+  keySelect.replaceChildren();
+  const shown = new Set(state.timelineKeys);
+  for (const row of ranked.slice(0, 40)) {
+    const option = document.createElement("option");
+    option.value = row._key;
+    option.textContent = `${String(row[state.name] ?? row._key)} · ${row._key}`;
+    option.selected = shown.has(row._key);
+    keySelect.append(option);
+  }
+  for (const row of ranked) {
+    if (
+      shown.has(row._key) &&
+      ![...keySelect.options].some((option) => option.value === row._key)
+    ) {
+      const option = document.createElement("option");
+      option.value = row._key;
+      option.textContent = `${String(row[state.name] ?? row._key)} · ${row._key}`;
+      option.selected = true;
+      keySelect.append(option);
+    }
+  }
+}
+
+async function loadTimeline(): Promise<void> {
+  if (!state.dataset || !state.timelineKeys.length || !state.timelineMetric) return;
+  const chart = chartFor("timeline-chart");
+  const colors = themeColors();
+  try {
+    const data = await getJSON<TimelineResponse>(
+      `/api/timeline?dataset=${encodeURIComponent(state.dataset)}&keys=${encodeURIComponent(
+        state.timelineKeys.join(","),
+      )}`,
+    );
+    const grouped = new Map<string, Array<[string, number]>>();
+    for (const change of data.changes) {
+      if (change.change === "remove") continue;
+      const flat = flatten(change.payload);
+      const value = toNumber(flat[state.timelineMetric]);
+      if (!Number.isFinite(value)) continue;
+      const bucket = grouped.get(change.key) ?? [];
+      bucket.push([change.observed_at, value]);
+      grouped.set(change.key, bucket);
+    }
+    const entries = [...grouped.entries()].filter(([, points]) => points.length > 0);
+    el<HTMLElement>("#timeline-hint").textContent =
+      `${entries.length} 个记录 · ${state.timelineMetric} · ${data.changes.length} 次变化`;
+    if (!entries.length) {
+      chart.clear();
+      return;
+    }
+    chart.setOption(
+      {
+        backgroundColor: "transparent",
+        grid: { left: 62, right: 24, top: 28, bottom: 58 },
+        legend: {
+          type: "scroll",
+          bottom: 0,
+          textStyle: { color: colors.muted },
+          pageTextStyle: { color: colors.muted },
+        },
+        tooltip: {
+          trigger: "axis",
+          backgroundColor: colors.tooltip,
+          borderColor: colors.axis,
+          textStyle: { color: colors.fg },
+        },
+        xAxis: {
+          type: "time",
+          axisLine: { lineStyle: { color: colors.axis } },
+          axisLabel: { color: colors.muted },
+        },
+        yAxis: {
+          type: "value",
+          name: state.timelineMetric,
+          nameTextStyle: { color: colors.muted, fontSize: 10 },
+          axisLabel: { color: colors.muted },
+          splitLine: { lineStyle: { color: colors.grid } },
+          scale: true,
+        },
+        series: entries.map(([key, points], index) => ({
+          name: key,
+          type: "line",
+          showSymbol: points.length <= 30,
+          symbolSize: 5,
+          connectNulls: false,
+          data: points,
+          lineStyle: { width: 2, color: colors.palette[index % colors.palette.length] },
+          itemStyle: { color: colors.palette[index % colors.palette.length] },
+        })),
+      },
+      true,
+    );
+  } catch (error) {
+    toast(`读取时序失败: ${error instanceof Error ? error.message : error}`, true);
   }
 }
 
@@ -1118,9 +1356,11 @@ function setTab(tab: Tab): void {
     button.classList.toggle("active", button.dataset.tab === tab);
   }
   el<HTMLElement>("#view-leaderboard").hidden = tab !== "leaderboard";
+  el<HTMLElement>("#view-timeline").hidden = tab !== "timeline";
   el<HTMLElement>("#view-trends").hidden = tab !== "trends";
   el<HTMLElement>("#view-runs").hidden = tab !== "runs";
   if (tab === "leaderboard") renderLeaderboard();
+  if (tab === "timeline") void loadTimeline();
   if (tab === "trends") void loadTrend();
   if (tab === "runs") void loadRuns();
   saveUi();
@@ -1132,10 +1372,12 @@ function showOverview(): void {
   el<HTMLSelectElement>("#dataset").disabled = true;
   el<HTMLElement>("#view-overview").hidden = false;
   el<HTMLElement>("#view-leaderboard").hidden = true;
+  el<HTMLElement>("#view-timeline").hidden = true;
   el<HTMLElement>("#view-trends").hidden = true;
   el<HTMLElement>("#view-runs").hidden = true;
   el<HTMLElement>("#title").textContent = "AI 榜单增量归档";
-  el<HTMLElement>("#subtitle").textContent = "Epoch AI · OpenCompass · SuperCLUE · LiveBench";
+  el<HTMLElement>("#subtitle").textContent =
+    "Epoch · OpenCompass · SuperCLUE · LiveBench · Artificial Analysis · LMArena · Coding · ARC";
   renderOverview();
   requestAnimationFrame(resizeCharts);
 }
@@ -1183,6 +1425,7 @@ function saveUi(): void {
         dataset: state.dataset,
         tab: state.tab,
         raw: state.showRaw,
+        asOf: state.asOf,
       }),
     );
   } catch {
@@ -1197,6 +1440,7 @@ function restoreUi(): void {
       dataset?: string;
       tab?: string;
       raw?: boolean;
+      asOf?: string;
     } | null;
     if (!saved) return;
     state.showRaw = saved.raw === true;
@@ -1211,7 +1455,16 @@ function restoreUi(): void {
     ) {
       state.group = saved.group ?? "overview";
     }
-    if (saved.tab === "leaderboard" || saved.tab === "trends" || saved.tab === "runs") {
+    state.asOf = typeof saved.asOf === "string" ? saved.asOf : "";
+    el<HTMLInputElement>("#asof").value = state.asOf
+      ? new Date(state.asOf).toISOString().slice(0, 16)
+      : "";
+    if (
+      saved.tab === "leaderboard" ||
+      saved.tab === "timeline" ||
+      saved.tab === "trends" ||
+      saved.tab === "runs"
+    ) {
       state.tab = saved.tab;
     }
   } catch {
@@ -1315,6 +1568,38 @@ function bind(): void {
   el<HTMLSelectElement>("#metric-x").addEventListener("change", (event) => {
     state.x = (event.target as HTMLSelectElement).value;
     renderScatter(filteredRows());
+  });
+
+  el<HTMLInputElement>("#asof").addEventListener("change", (event) => {
+    const value = (event.target as HTMLInputElement).value;
+    state.asOf = value ? new Date(value).toISOString() : "";
+    saveUi();
+    void loadDataset(state.dataset, false, false);
+  });
+
+  el<HTMLButtonElement>("#asof-clear").addEventListener("click", () => {
+    state.asOf = "";
+    el<HTMLInputElement>("#asof").value = "";
+    saveUi();
+    void loadDataset(state.dataset, false, false);
+  });
+
+  el<HTMLSelectElement>("#timeline-keys").addEventListener("change", (event) => {
+    state.timelineKeys = [...(event.target as HTMLSelectElement).selectedOptions].map(
+      (option) => option.value,
+    );
+    void loadTimeline();
+  });
+
+  el<HTMLSelectElement>("#timeline-metric").addEventListener("change", (event) => {
+    state.timelineMetric = (event.target as HTMLSelectElement).value;
+    fillTimelineSelects(false);
+    void loadTimeline();
+  });
+
+  el<HTMLButtonElement>("#timeline-top").addEventListener("click", () => {
+    fillTimelineSelects(true);
+    void loadTimeline();
   });
 
   el<HTMLButtonElement>("#download").addEventListener("click", downloadCsv);

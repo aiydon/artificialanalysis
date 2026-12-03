@@ -25,7 +25,7 @@
           <span class="mark">EB</span>
           <div>
             <strong>Eval Board</strong>
-            <small>Epoch · OpenCompass · SuperCLUE · LiveBench</small>
+            <small>Epoch · OpenCompass · SuperCLUE · LiveBench · AA · LMArena · Coding · ARC</small>
           </div>
         </div>
         <button id="refresh" class="primary">↻ 刷新数据</button>
@@ -41,6 +41,7 @@
         <label class="check raw-toggle"> <input id="auto" type="checkbox" /> 自动刷新 60s </label>
         <nav class="tabs" id="tabs">
           <button data-tab="leaderboard" class="active">Leaderboard</button>
+          <button data-tab="timeline">Timeline</button>
           <button data-tab="trends">Trends</button>
           <button data-tab="runs">Runs</button>
         </nav>
@@ -54,7 +55,7 @@
         <header class="top">
           <div>
             <h1 id="title">AI 榜单增量归档</h1>
-            <p id="subtitle" class="muted">四个公开榜单 · 原始文件归档 + 增量记录</p>
+            <p id="subtitle" class="muted">十源榜单 · 原始文件归档 + 增量记录 + 时序</p>
           </div>
           <div class="top-actions">
             <button id="theme" class="icon" title="切换明暗主题" aria-label="切换明暗主题">
@@ -76,10 +77,17 @@
           </div>
           <div class="panel">
             <div class="panel-head">
-              <h2>数据集</h2>
-              <span class="muted">点击数据集可直接打开</span>
+              <h2>数据覆盖 / 缺失</h2>
+              <span class="muted">已有、缺失、错误与最近抓取；点击直接打开</span>
             </div>
             <div id="datasets-table" class="table-wrap"></div>
+          </div>
+          <div class="panel">
+            <div class="panel-head">
+              <h2>数据源新鲜度</h2>
+              <span class="muted">每个榜单独立更新间隔</span>
+            </div>
+            <div id="sources-table" class="table-wrap"></div>
           </div>
         </section>
 
@@ -102,6 +110,11 @@
               <span>指标 X</span>
               <select id="metric-x"></select>
             </label>
+            <label class="field">
+              <span>截止时点</span>
+              <input id="asof" type="datetime-local" />
+            </label>
+            <button id="asof-clear" class="ghost">最新</button>
             <button id="download" class="ghost">下载 CSV</button>
           </div>
           <div class="grid2">
@@ -120,6 +133,27 @@
               <span id="row-count" class="muted"></span>
             </div>
             <div id="records-table" class="table-wrap"></div>
+          </div>
+        </section>
+
+        <section id="view-timeline" class="view" hidden>
+          <div class="panel toolbar">
+            <label class="field grow">
+              <span>模型（可多选，Ctrl/⌘）</span>
+              <select id="timeline-keys" multiple size="7"></select>
+            </label>
+            <label class="field">
+              <span>指标</span>
+              <select id="timeline-metric"></select>
+            </label>
+            <button id="timeline-top" class="ghost">按当前指标取前 8</button>
+          </div>
+          <div class="panel">
+            <div class="panel-head">
+              <h2>横向 / 纵向时序</h2>
+              <span id="timeline-hint" class="muted"></span>
+            </div>
+            <div id="timeline-chart" class="chart tall"></div>
           </div>
         </section>
 

@@ -4,12 +4,16 @@ import index from "./index.html";
 
 interface DatasetMeta {
   dataset: string;
+  source?: string;
   group: string;
   label: string;
   primary?: boolean;
   dashboard?: boolean;
   count?: number;
   last_changed?: string | null;
+  last_run_at?: string | null;
+  last_status?: string | null;
+  last_error?: string | null;
 }
 
 interface SourceMeta {
@@ -18,6 +22,12 @@ interface SourceMeta {
   group: string;
   homepage: string;
   cadence: string;
+  interval?: number;
+  proxy?: boolean;
+  last_attempt_at?: string | null;
+  last_success_at?: string | null;
+  next_due_at?: string | null;
+  last_error?: string | null;
 }
 
 interface Manifest {
@@ -42,6 +52,13 @@ interface RecordRow {
 }
 
 interface HistoryRow {
+  observed_at: string;
+  change: string;
+  payload: string;
+}
+
+interface TimelineRow {
+  record_key: string;
   observed_at: string;
   change: string;
   payload: string;
@@ -109,7 +126,7 @@ function datasetCatalog(manifest: Manifest | null): DatasetMeta[] {
       dashboard: item.dashboard !== false,
       primary: item.primary === true,
       count: count?.active ?? 0,
-      last_changed: count?.last_changed ?? null,
+      last_changed: count?.last_changed ?? item.last_changed ?? null,
     };
   });
 }
@@ -139,6 +156,12 @@ async function summary(): Promise<Response> {
   }>;
   const runs = rawRuns.map((run) => ({ ...run, totals: parseTotals(run.totals) })).reverse();
   const active = datasets.reduce((sum, item) => sum + (item.count ?? 0), 0);
+  const missing = datasets.filter((item) => (item.count ?? 0) === 0).map((item) => item.dataset);
+  const errored = datasets
+    .filter(
+      (item) => item.last_status === "failed" || item.last_status === "partial" || item.last_error,
+    )
+    .map((item) => ({ dataset: item.dataset, error: item.last_error }));
   return json({
     generated_at: manifest?.generated_at ?? null,
     last_run: runs.length ? runs[runs.length - 1] : null,
@@ -146,15 +169,31 @@ async function summary(): Promise<Response> {
     sources: manifest?.sources ?? [],
     datasets,
     active,
+    coverage: {
+      total: datasets.length,
+      with_data: datasets.length - missing.length,
+      missing,
+      errored,
+    },
   });
 }
 
 const recordsStmt = db.query(
   "SELECT record_key, payload, first_seen, last_seen, last_changed FROM latest WHERE dataset = ? ORDER BY record_key",
 );
+const asOfStmt = db.query(
+  `WITH ranked AS (
+     SELECT record_key, payload, observed_at, change,
+            ROW_NUMBER() OVER (PARTITION BY record_key ORDER BY id DESC) AS rn
+     FROM changes WHERE dataset = ? AND observed_at <= ?
+   )
+   SELECT record_key, payload, observed_at FROM ranked
+   WHERE rn = 1 AND change != 'remove' ORDER BY record_key`,
+);
 const historyStmt = db.query(
   "SELECT observed_at, change, payload FROM changes WHERE dataset = ? AND record_key = ? ORDER BY id",
 );
+
 const datasetRunsStmt = db.query(
   "SELECT d.run_id, r.started_at, r.status, d.records, d.inserted, d.updated, d.unchanged, d.removed, d.duration_ms, d.error FROM dataset_runs AS d JOIN runs AS r ON r.id = d.run_id WHERE d.dataset = ? ORDER BY d.run_id DESC LIMIT 120",
 );
@@ -162,21 +201,32 @@ const datasetRunsStmt = db.query(
 const recordCache = new Map<string, { at: number; value: unknown }>();
 const CACHE_MS = 15_000;
 
-function records(dataset: string, refresh: boolean): Response {
-  const hit = recordCache.get(dataset);
+function records(dataset: string, refresh: boolean, at: string | null): Response {
+  const key = `${dataset}|${at ?? "latest"}`;
+  const hit = recordCache.get(key);
   if (!refresh && hit && Date.now() - hit.at < CACHE_MS) return json(hit.value);
-  const rows = recordsStmt.all(dataset) as RecordRow[];
+  let rows: Array<RecordRow | { record_key: string; payload: string; observed_at: string }>;
+  if (at) {
+    rows = asOfStmt.all(dataset, at) as Array<{
+      record_key: string;
+      payload: string;
+      observed_at: string;
+    }>;
+  } else {
+    rows = recordsStmt.all(dataset) as RecordRow[];
+  }
   const value = {
     dataset,
+    as_of: at,
     records: rows.map((row) => ({
       key: row.record_key,
       payload: JSON.parse(row.payload),
-      first_seen: row.first_seen,
-      last_seen: row.last_seen,
-      last_changed: row.last_changed,
+      first_seen: "first_seen" in row ? row.first_seen : row.observed_at,
+      last_seen: "last_seen" in row ? row.last_seen : row.observed_at,
+      last_changed: "last_changed" in row ? row.last_changed : row.observed_at,
     })),
   };
-  recordCache.set(dataset, { at: Date.now(), value });
+  recordCache.set(key, { at: Date.now(), value });
   return json(value);
 }
 
@@ -186,6 +236,35 @@ function history(dataset: string, key: string): Response {
     dataset,
     key,
     changes: rows.map((row) => ({
+      observed_at: row.observed_at,
+      change: row.change,
+      payload: JSON.parse(row.payload),
+    })),
+  });
+}
+
+function timeline(dataset: string, keys: string[]): Response {
+  const wanted = keys.filter(Boolean);
+  let rows: TimelineRow[];
+  if (wanted.length) {
+    const placeholders = wanted.map(() => "?").join(",");
+    rows = db
+      .query(
+        `SELECT record_key, observed_at, change, payload FROM changes
+         WHERE dataset = ? AND record_key IN (${placeholders}) ORDER BY id`,
+      )
+      .all(dataset, ...wanted) as TimelineRow[];
+  } else {
+    rows = db
+      .query(
+        "SELECT record_key, observed_at, change, payload FROM changes WHERE dataset = ? ORDER BY id",
+      )
+      .all(dataset) as TimelineRow[];
+  }
+  return json({
+    dataset,
+    changes: rows.map((row) => ({
+      key: row.record_key,
       observed_at: row.observed_at,
       change: row.change,
       payload: JSON.parse(row.payload),
@@ -219,7 +298,7 @@ const server = Bun.serve({
       const url = new URL(request.url);
       const dataset = url.searchParams.get("dataset");
       if (!dataset) return json({ error: "dataset is required" }, 400);
-      return records(dataset, url.searchParams.has("refresh"));
+      return records(dataset, url.searchParams.has("refresh"), url.searchParams.get("at"));
     },
     "/api/history": (request: Request) => {
       const url = new URL(request.url);
@@ -227,6 +306,13 @@ const server = Bun.serve({
       const key = url.searchParams.get("key");
       if (!dataset || !key) return json({ error: "dataset and key are required" }, 400);
       return history(dataset, key);
+    },
+    "/api/timeline": (request: Request) => {
+      const url = new URL(request.url);
+      const dataset = url.searchParams.get("dataset");
+      if (!dataset) return json({ error: "dataset is required" }, 400);
+      const keys = (url.searchParams.get("keys") ?? "").split(",").filter(Boolean);
+      return timeline(dataset, keys);
     },
     "/api/runs": (request: Request) => {
       const dataset = new URL(request.url).searchParams.get("dataset");
