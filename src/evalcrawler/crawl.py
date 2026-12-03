@@ -14,7 +14,14 @@ from tqdm import tqdm
 from .collectors import COLLECTORS
 from .config import Settings
 from .fetch import Fetcher
-from .models import DatasetBatch, DatasetStats, RunReport, SourceSpec, SourceState
+from .models import (
+    DatasetBatch,
+    DatasetStats,
+    RunReport,
+    SourceReport,
+    SourceSpec,
+    SourceState,
+)
 from .raw import RawArchive
 from .store import Store, export_latest, write_manifest
 
@@ -156,8 +163,10 @@ def run_once(
     errors: dict[str, str] = {}
     ok_datasets: list[str] = []
     sources_ok = 0
+    source_reports: list[SourceReport] = []
     raw = RawArchive(settings.raw_dir)
     states = store.source_states()
+    source_started = {collector.spec.id: time.monotonic() for collector in selected}
 
     progress = tqdm(
         total=len(selected),
@@ -188,6 +197,22 @@ def run_once(
                         store.fail_dataset(run_id, spec.dataset, source_error)
                         errors[spec.dataset] = source_error
                     errors[source.id] = source_error
+                    report = SourceReport(
+                        source=source.id,
+                        label=source.label,
+                        status="failed",
+                        datasets_total=len(source.datasets),
+                        datasets_ok=0,
+                        records=0,
+                        inserted=0,
+                        updated=0,
+                        unchanged=0,
+                        removed=0,
+                        duration=time.monotonic() - source_started[source.id],
+                        errors=(source_error,),
+                    )
+                    source_reports.append(report)
+                    logger.error(report.summary_line())
                     progress.update(1)
                     previous = states.get(source.id)
                     store.set_source_state(
@@ -205,6 +230,14 @@ def run_once(
 
                 produced = {batch.dataset for batch in batches}
                 source_records = 0
+                source_totals = {
+                    "records": 0,
+                    "inserted": 0,
+                    "updated": 0,
+                    "unchanged": 0,
+                    "removed": 0,
+                }
+                source_ok_datasets = 0
                 for spec in source.datasets:
                     if spec.dataset not in produced:
                         message = "collector returned no batch"
@@ -215,9 +248,12 @@ def run_once(
                     try:
                         stats = store.apply_dataset(run_id, batch, observed_at=started_at)
                         ok_datasets.append(batch.dataset)
+                        source_ok_datasets += 1
                         source_records += stats.records
                         for field in totals:
                             totals[field] += getattr(stats, field)
+                        for field in source_totals:
+                            source_totals[field] += getattr(stats, field)
                         _log_events(stats, settings.record_log_limit)
                     except Exception as exc:
                         message = f"{type(exc).__name__}: {exc}"
@@ -228,6 +264,22 @@ def run_once(
 
                 if not source_error:
                     sources_ok += 1
+                report = SourceReport(
+                    source=source.id,
+                    label=source.label,
+                    status=(
+                        "ok"
+                        if not source_error
+                        else ("partial" if source_ok_datasets else "failed")
+                    ),
+                    datasets_total=len(source.datasets),
+                    datasets_ok=source_ok_datasets,
+                    duration=time.monotonic() - source_started[source.id],
+                    errors=(source_error,) if source_error else (),
+                    **source_totals,
+                )
+                source_reports.append(report)
+                logger.info(report.summary_line())
                 previous = states.get(source.id)
                 store.set_source_state(
                     _state_after(
@@ -266,6 +318,7 @@ def run_once(
         datasets_failed=total_datasets - len(ok_datasets),
         errors=errors,
         sources=tuple(source.spec.id for source in selected),
+        source_reports=tuple(source_reports),
         **totals,
     )
     store.finish(

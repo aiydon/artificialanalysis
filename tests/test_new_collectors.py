@@ -113,3 +113,25 @@ def test_arcprize_cards():
     assert rows[0]["model"] == "Gemini 4 Neon"
     assert rows[0]["arc_agi_1"] == 98.5
     assert rows[0]["cost"] == "$1.2K"
+
+
+def test_source_report_summary():
+    from evalcrawler.models import SourceReport
+
+    report = SourceReport(
+        source="demo",
+        label="Demo",
+        status="ok",
+        datasets_total=3,
+        datasets_ok=3,
+        records=12,
+        inserted=2,
+        updated=1,
+        unchanged=9,
+        removed=0,
+        duration=1.25,
+    )
+    line = report.summary_line()
+    assert "source Demo" in line
+    assert "3/3 datasets" in line
+    assert "+2 new" in line

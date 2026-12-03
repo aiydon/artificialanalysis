@@ -606,6 +606,8 @@ def write_manifest(store: Store, path: Path, sources: Iterable[SourceSpec]) -> d
                 "last_success_at": state.last_success_at if state else None,
                 "next_due_at": state.next_due_at if state else None,
                 "last_error": state.last_error if state else None,
+                "records": state.records if state else 0,
+                "last_status": "error" if state and state.last_error else "ok" if state else None,
             }
         )
         for spec in source.datasets:

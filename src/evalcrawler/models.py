@@ -93,6 +93,35 @@ class SourceState(BaseModel):
     records: int = 0
 
 
+class SourceReport(BaseModel):
+    source: str
+    label: str
+    status: str
+    datasets_total: int
+    datasets_ok: int
+    records: int
+    inserted: int
+    updated: int
+    unchanged: int
+    removed: int
+    duration: float
+    errors: tuple[str, ...] = ()
+
+    def summary_line(self) -> str:
+        return " | ".join(
+            [
+                f"source {self.label}",
+                self.status,
+                f"{self.datasets_ok}/{self.datasets_total} datasets",
+                f"{self.records:,} records",
+                f"+{self.inserted:,} new",
+                f"~{self.updated:,} changed",
+                f"-{self.removed:,} removed",
+                f"{self.duration:.1f}s",
+            ]
+        )
+
+
 class RunReport(BaseModel):
     run_id: int
     status: str
@@ -111,6 +140,7 @@ class RunReport(BaseModel):
     removed: int
     errors: dict[str, str]
     sources: tuple[str, ...] = ()
+    source_reports: tuple[SourceReport, ...] = ()
 
     def summary_line(self, next_at: str | None = None) -> str:
         from datetime import datetime

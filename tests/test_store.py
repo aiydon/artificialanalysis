@@ -94,6 +94,7 @@ def test_export_and_manifest(tmp_path):
     payload = write_manifest(store, tmp_path / "datasets.json", [source()])
     assert payload["datasets"][0]["count"] == 1
     assert payload["sources"][0]["id"] == "demo"
+    assert payload["sources"][0]["records"] == 0
     store.close()
 
 

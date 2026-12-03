@@ -19,7 +19,7 @@
 | [LiveCodeBench](https://livecodebench.github.io/leaderboard.html) | 24h | 28 条 | 按模型聚合 generation 分数 |
 | [ARC Prize](https://arcprize.org/leaderboard) | 24h | 126 条 | ARC-AGI-1/2/3、成本与 effort |
 
-当前首轮：**10/10 个源、27/27 个数据集、38,676 条记录**。SQLite 约 55 MB，原始文件约 25 MB。
+当前首轮：**10/10 个源、27/27 个数据集、38,676 条记录**。SQLite 约 55 MB，原始文件约 28 MB。
 
 ### 代理
 
@@ -80,7 +80,10 @@ ORDER BY json_extract(payload,'$.rating') DESC LIMIT 10;"
 ```
 2026-12-03 20:36:57 | INFO | + epoch_models / Gemini 4 Neon │ Model=Gemini 4 Neon · eci=171.58
 2026-12-03 20:36:57 | INFO | ~ lmarena_leaderboards / text/overall/GPT-6 │ rating: 1500 -> 1502
+2026-12-03 21:10:06 | INFO | source Artificial Analysis | ok | 9/9 datasets | 1,968 records | +0 new | ~25 changed | -0 removed | 6.9s
 ```
+
+- 每个源整体完成后再输出一行 `source ...`，汇总该源下的全部数据集、记录、增删改、耗时和错误。
 
 - 首轮数据量大，默认每个数据集最多打印 80 条新增，之后打印 `… N more inserts`；更新和删除不截断。
 - `--log-limit 0` 打印全部新增。
@@ -112,10 +115,39 @@ make export                # JSONL/CSV + datasets.json
 - **Overview**：KPI（最近运行、覆盖数据集、缺失数）、每次运行变化、数据覆盖/错误/最近抓取、每个源的下次到期时间。
 - **Leaderboard**：任意数据集；按“截止时点”读取历史快照；搜索、Top N、指标 X/Y、Pareto、排序、CSV。
 - **Timeline**：多选模型/记录 + 指标，画同一数据集内的横向/纵向时序对比。
-- **ARC / coding / preference** 等源已按分组进入下拉框，不混在同一个长列表里。
+- 左侧按**源头**选择，数据集下拉只显示该源下的数据集；Overview 的覆盖表也按源展示。
 - **Trends**：单条记录的 `changes` 历史。
 - **Runs**：每个数据集每次抓取的新增/变化/删除/耗时/错误。
+- 源状态表：每个源的数据集数、记录数、更新间隔、下次到期、代理与错误。
 - API：`/api/summary`、`/api/records?at=...`、`/api/history`、`/api/timeline?dataset=&keys=`、`/api/runs`。
+
+## 结构
+
+```
+src/evalcrawler/
+  config.py          pydantic Settings / proxy / log limit
+  models.py          SourceSpec, DatasetSpec, SourceState, SourceReport
+  fetch.py           httpx + tenacity
+  parsers.py         CSV / JSON / XLSX / parsel
+  rsc.py             Artificial Analysis Next.js payload
+  raw.py             content-addressed raw archive
+  store.py           SQLite, source_state, as-of history, manifest
+  crawl.py           per-source scheduler + source summaries
+  cli.py             click commands + loguru setup
+  collectors/
+    base.py          Collector/DatasetBatch helper
+    epoch.py         opencompass.py    superclue.py
+    livebench.py     artificialanalysis.py
+    lmarena.py       swebench.py       aider.py
+    livecodebench.py arcprize.py
+
+web/src/
+  app.ts             UI orchestration and events
+  types.ts           manifest/API types
+  data.ts            formatting, flattening, column inference
+  charts.ts          ECharts instances/theme
+  server.ts          Bun SQLite API
+```
 
 ## 工程实现
 
