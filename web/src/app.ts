@@ -1,128 +1,27 @@
-import * as echarts from "echarts";
-import type { EChartsType } from "echarts";
-
-type Tab = "leaderboard" | "timeline" | "trends" | "runs";
-
-interface DatasetMeta {
-  dataset: string;
-  source?: string;
-  group: string;
-  label: string;
-  primary: boolean;
-  dashboard: boolean;
-  count: number;
-  last_changed: string | null;
-  last_run_at?: string | null;
-  last_status?: string | null;
-  last_error?: string | null;
-}
-
-interface Totals {
-  sources_ok?: number;
-  datasets_ok?: number;
-  records?: number;
-  inserted?: number;
-  updated?: number;
-  unchanged?: number;
-  removed?: number;
-}
-
-interface Run {
-  id: number;
-  started_at: string;
-  finished_at: string | null;
-  status: string;
-  totals: Totals | null;
-}
-
-interface SourceMeta {
-  id: string;
-  label: string;
-  group: string;
-  homepage: string;
-  cadence: string;
-  interval?: number;
-  proxy?: boolean;
-  last_attempt_at?: string | null;
-  last_success_at?: string | null;
-  next_due_at?: string | null;
-  last_error?: string | null;
-}
-
-interface Coverage {
-  total: number;
-  with_data: number;
-  missing: string[];
-  errored: Array<{ dataset: string; error?: string | null }>;
-}
-
-interface Summary {
-  generated_at: string | null;
-  last_run: Run | null;
-  runs: Run[];
-  sources: SourceMeta[];
-  datasets: DatasetMeta[];
-  active: number;
-  coverage?: Coverage;
-}
-
-interface RecordRow {
-  key: string;
-  payload: Record<string, unknown>;
-  first_seen: string;
-  last_seen: string;
-  last_changed: string;
-}
-
-interface RecordsResponse {
-  dataset: string;
-  as_of?: string | null;
-  records: RecordRow[];
-}
-
-interface Change {
-  observed_at: string;
-  change: string;
-  payload: Record<string, unknown>;
-}
-
-interface HistoryResponse {
-  dataset: string;
-  key: string;
-  changes: Change[];
-}
-
-interface DatasetRun {
-  run_id: number;
-  started_at: string;
-  status: string;
-  records: number;
-  inserted: number;
-  updated: number;
-  unchanged: number;
-  removed: number;
-  duration_ms: number;
-  error: string | null;
-}
-
-interface RunsResponse {
-  dataset: string;
-  runs: DatasetRun[];
-}
-
-interface TimelineChange {
-  key: string;
-  observed_at: string;
-  change: string;
-  payload: Record<string, unknown>;
-}
-
-interface TimelineResponse {
-  dataset: string;
-  changes: TimelineChange[];
-}
-
-type FlatRow = Record<string, unknown> & { _key: string; _last_changed: string };
+import { chartFor, resizeCharts, themeColors } from "./charts";
+import {
+  compareCells,
+  escapeHtml,
+  flatten,
+  formatInterval,
+  formatTime,
+  formatValue,
+  numericColumns,
+  pick,
+  scalarColumns,
+  toNumber,
+} from "./data";
+import type {
+  DatasetMeta,
+  FlatRow,
+  HistoryResponse,
+  RecordRow,
+  RecordsResponse,
+  RunsResponse,
+  Summary,
+  Tab,
+  TimelineResponse,
+} from "./types";
 
 const Y_PRIORITY = [
   "intelligenceIndex",
@@ -162,7 +61,10 @@ const X_PRIORITY = [
 const NAME_PRIORITY = [
   "model",
   "Model",
+  "model_name",
+  "model_display",
   "模型名称",
+  "agentName",
   "name",
   "display_name",
   "shortName",
@@ -174,39 +76,17 @@ const CREATOR_PRIORITY = [
   "org",
   "Organization",
   "organization",
+  "creator",
   "机构",
   "creator",
   "modelCreatorName",
   "creator.name",
 ];
-interface ThemeColors {
-  axis: string;
-  grid: string;
-  muted: string;
-  fg: string;
-  tooltip: string;
-  palette: string[];
-}
-
-function themeColors(): ThemeColors {
-  const styles = getComputedStyle(document.documentElement);
-  const read = (name: string, fallback: string): string =>
-    styles.getPropertyValue(name).trim() || fallback;
-  return {
-    axis: read("--chart-axis", "#233252"),
-    grid: read("--chart-grid", "#1a253c"),
-    muted: read("--muted", "#8ea0bf"),
-    fg: read("--fg", "#e8eefb"),
-    tooltip: read("--chart-tooltip", "#162138"),
-    palette: Array.from({ length: 12 }, (_, index) => read(`--chart-${index + 1}`, "#6ea8fe")),
-  };
-}
-
 const MAX_TABLE_ROWS = 200;
 
 const state: {
   summary: Summary | null;
-  group: string;
+  source: string;
   dataset: string;
   records: RecordRow[];
   flat: FlatRow[];
@@ -227,7 +107,7 @@ const state: {
   timelineMetric: string;
 } = {
   summary: null,
-  group: "overview",
+  source: "overview",
   dataset: "",
   records: [],
   flat: [],
@@ -248,7 +128,6 @@ const state: {
   timelineMetric: "",
 };
 
-const charts = new Map<string, EChartsType>();
 let loadToken = 0;
 let historyToken = 0;
 let runsToken = 0;
@@ -262,18 +141,6 @@ function el<T extends HTMLElement>(selector: string): T {
   const node = document.querySelector<T>(selector);
   if (!node) throw new Error(`missing element ${selector}`);
   return node;
-}
-
-function chartFor(id: string): EChartsType {
-  const existing = charts.get(id);
-  if (existing) return existing;
-  const chart = echarts.init(el<HTMLDivElement>(`#${id}`), undefined, { renderer: "canvas" });
-  charts.set(id, chart);
-  return chart;
-}
-
-function resizeCharts(): void {
-  for (const chart of charts.values()) chart.resize();
 }
 
 async function getJSON<T>(url: string): Promise<T> {
@@ -290,96 +157,6 @@ function toast(message: string, isError = false): void {
   window.setTimeout(() => {
     node.hidden = true;
   }, 4500);
-}
-
-function toNumber(value: unknown): number {
-  if (typeof value === "number") return Number.isFinite(value) ? value : Number.NaN;
-  if (typeof value === "string" && value.trim() !== "") return Number(value);
-  return Number.NaN;
-}
-
-function formatValue(value: unknown): string {
-  if (value === null || value === undefined) return "";
-  if (typeof value === "number") {
-    if (!Number.isFinite(value)) return "";
-    return value.toLocaleString(undefined, { maximumFractionDigits: 3 });
-  }
-  if (typeof value === "boolean") return value ? "✓" : "";
-  if (Array.isArray(value)) return JSON.stringify(value);
-  return String(value);
-}
-
-function formatInterval(seconds: number | undefined): string {
-  if (!seconds) return "—";
-  if (seconds % 86400 === 0) return `${seconds / 86400}d`;
-  if (seconds % 3600 === 0) return `${seconds / 3600}h`;
-  return `${Math.round(seconds / 60)}m`;
-}
-
-function formatTime(value: unknown): string {
-  if (typeof value !== "string" || !value) return "—";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleString(undefined, {
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
-
-function escapeHtml(value: unknown): string {
-  return String(value ?? "")
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
-}
-
-function flatten(
-  value: Record<string, unknown>,
-  prefix = "",
-  out: Record<string, unknown> = {},
-): Record<string, unknown> {
-  for (const [key, item] of Object.entries(value)) {
-    const name = prefix ? `${prefix}.${key}` : key;
-    if (item !== null && typeof item === "object" && !Array.isArray(item)) {
-      flatten(item as Record<string, unknown>, name, out);
-    } else {
-      out[name] = item;
-    }
-  }
-  return out;
-}
-
-function scalarColumns(rows: Array<Record<string, unknown>>): string[] {
-  const columns = new Set<string>();
-  for (const row of rows) {
-    for (const [key, value] of Object.entries(row)) {
-      if (key.startsWith("_")) continue;
-      if (value === null || typeof value !== "object" || Array.isArray(value)) columns.add(key);
-    }
-  }
-  return [...columns];
-}
-
-function numericColumns(rows: Array<Record<string, unknown>>): string[] {
-  const columns = new Set<string>();
-  for (const row of rows) {
-    for (const [key, value] of Object.entries(row)) {
-      if (key.startsWith("_") || key === "id" || key === "slug") continue;
-      if (typeof value === "number" && Number.isFinite(value)) columns.add(key);
-    }
-  }
-  return [...columns];
-}
-
-function pick(columns: string[], preferred: string[]): string {
-  for (const name of preferred) {
-    if (columns.includes(name)) return name;
-  }
-  return columns[0] ?? "";
 }
 
 function visibleDatasets(): DatasetMeta[] {
@@ -442,14 +219,6 @@ interface TableState {
 }
 
 const tableStates = new WeakMap<HTMLElement, TableState>();
-
-function compareCells(left: unknown, right: unknown): number {
-  if (left === right) return 0;
-  if (left === null || left === undefined) return 1;
-  if (right === null || right === undefined) return -1;
-  if (typeof left === "number" && typeof right === "number") return left - right;
-  return String(left).localeCompare(String(right), undefined, { numeric: true });
-}
 
 function drawTable(container: HTMLElement, tableState: TableState): void {
   container.replaceChildren();
@@ -594,30 +363,33 @@ function renderOverview(): void {
   const container = el<HTMLElement>("#datasets-table");
   container.replaceChildren();
   const datasets = [...visibleDatasets()].sort((a, b) =>
-    `${a.group}/${a.dataset}`.localeCompare(`${b.group}/${b.dataset}`),
+    `${a.source ?? ""}/${a.dataset}`.localeCompare(`${b.source ?? ""}/${b.dataset}`),
   );
   if (!datasets.length) {
     const empty = document.createElement("div");
     empty.className = "empty";
-    empty.textContent = "还没有数据，先运行 make once";
+    empty.textContent = "还没有数据，先运行 make crawl";
     container.append(empty);
     return;
   }
   const element = document.createElement("table");
   const head = document.createElement("thead");
   head.innerHTML =
-    "<tr><th>group</th><th>dataset</th><th>label</th><th>records</th><th>status</th><th>last changed</th><th>last run</th></tr>";
+    "<tr><th>source</th><th>dataset</th><th>label</th><th>records</th><th>status</th><th>last changed</th><th>last run</th></tr>";
   const body = document.createElement("tbody");
   for (const dataset of datasets) {
     const tr = document.createElement("tr");
-    const group = document.createElement("td");
-    group.textContent = dataset.group;
+    const sourceName = document.createElement("td");
+    sourceName.textContent =
+      summary.sources?.find((source) => source.id === dataset.source)?.label ??
+      dataset.source ??
+      dataset.group;
     const name = document.createElement("td");
     const button = document.createElement("button");
     button.className = "link";
     button.textContent = dataset.dataset;
     button.dataset.dataset = dataset.dataset;
-    button.dataset.group = dataset.group;
+    button.dataset.source = dataset.source ?? "";
     name.append(button);
     const label = document.createElement("td");
     label.textContent = dataset.label;
@@ -634,7 +406,7 @@ function renderOverview(): void {
     changed.textContent = formatTime(dataset.last_changed);
     const lastRun = document.createElement("td");
     lastRun.textContent = formatTime(dataset.last_run_at);
-    tr.append(group, name, label, count, statusCell, changed, lastRun);
+    tr.append(sourceName, name, label, count, statusCell, changed, lastRun);
     body.append(tr);
   }
   element.append(head, body);
@@ -652,7 +424,7 @@ function renderOverview(): void {
   }
   const sourceTable = document.createElement("table");
   sourceTable.innerHTML =
-    "<thead><tr><th>source</th><th>group</th><th>interval</th><th>last success</th><th>next due</th><th>proxy</th><th>error</th></tr></thead>";
+    "<thead><tr><th>source</th><th>group</th><th>interval</th><th>records</th><th>last success</th><th>next due</th><th>proxy</th><th>error</th></tr></thead>";
   const sourceBody = document.createElement("tbody");
   for (const source of sources) {
     const row = document.createElement("tr");
@@ -660,6 +432,7 @@ function renderOverview(): void {
       source.label,
       source.group,
       formatInterval(source.interval),
+      (source.records ?? 0).toLocaleString(),
       formatTime(source.last_success_at),
       formatTime(source.next_due_at),
       source.proxy ? "yes" : "no",
@@ -676,26 +449,28 @@ function renderOverview(): void {
   sourceBox.append(sourceTable);
 }
 
-function fillGroupSelect(): void {
-  const select = el<HTMLSelectElement>("#group");
-  const groups = [...new Set(visibleDatasets().map((item) => item.group))];
+function fillSourceSelect(): void {
+  const select = el<HTMLSelectElement>("#source");
   select.replaceChildren();
   const overview = document.createElement("option");
   overview.value = "overview";
   overview.textContent = "overview";
   select.append(overview);
-  for (const group of groups) {
+  const sources = state.summary?.sources ?? [];
+  for (const source of sources) {
     const option = document.createElement("option");
-    option.value = group;
-    option.textContent = group;
+    option.value = source.id;
+    option.textContent = source.label;
     select.append(option);
   }
-  if (!groups.includes(state.group)) state.group = "overview";
-  select.value = state.group;
+  if (state.source !== "overview" && !sources.some((source) => source.id === state.source)) {
+    state.source = "overview";
+  }
+  select.value = state.source;
 }
 
 function datasetOptions(): DatasetMeta[] {
-  return visibleDatasets().filter((item) => item.group === state.group);
+  return visibleDatasets().filter((item) => item.source === state.source);
 }
 
 function fillDatasetSelect(): void {
@@ -1404,7 +1179,7 @@ function setTheme(theme: "dark" | "light"): void {
   }
   syncThemeButton();
   if (!state.summary) return;
-  if (state.group === "overview") renderOverview();
+  if (state.source === "overview") renderOverview();
   else if (state.tab === "leaderboard") renderLeaderboard();
   else if (state.tab === "trends") void loadHistory();
   else void loadRuns();
@@ -1421,7 +1196,7 @@ function saveUi(): void {
     localStorage.setItem(
       "aa-ui",
       JSON.stringify({
-        group: state.group,
+        source: state.source,
         dataset: state.dataset,
         tab: state.tab,
         raw: state.showRaw,
@@ -1436,7 +1211,7 @@ function saveUi(): void {
 function restoreUi(): void {
   try {
     const saved = JSON.parse(localStorage.getItem("aa-ui") ?? "null") as {
-      group?: string;
+      source?: string;
       dataset?: string;
       tab?: string;
       raw?: boolean;
@@ -1447,13 +1222,13 @@ function restoreUi(): void {
     el<HTMLInputElement>("#raw").checked = state.showRaw;
     const match = visibleDatasets().find((item) => item.dataset === saved.dataset);
     if (match) {
-      state.group = match.group;
+      state.source = match.source ?? "overview";
       state.dataset = match.dataset;
     } else if (
-      saved.group === "overview" ||
-      visibleDatasets().some((item) => item.group === saved.group)
+      saved.source === "overview" ||
+      (state.summary?.sources ?? []).some((item) => item.id === saved.source)
     ) {
-      state.group = saved.group ?? "overview";
+      state.source = saved.source ?? "overview";
     }
     state.asOf = typeof saved.asOf === "string" ? saved.asOf : "";
     el<HTMLInputElement>("#asof").value = state.asOf
@@ -1496,10 +1271,10 @@ async function refresh(force = true): Promise<void> {
       restoredUi = true;
     }
     renderKpis();
-    fillGroupSelect();
+    fillSourceSelect();
     fillDatasetSelect();
     renderOverview();
-    if (state.group === "overview") {
+    if (state.source === "overview") {
       showOverview();
     } else {
       showDataset();
@@ -1516,9 +1291,9 @@ async function refresh(force = true): Promise<void> {
 }
 
 function bind(): void {
-  el<HTMLSelectElement>("#group").addEventListener("change", (event) => {
-    state.group = (event.target as HTMLSelectElement).value;
-    if (state.group === "overview") {
+  el<HTMLSelectElement>("#source").addEventListener("change", (event) => {
+    state.source = (event.target as HTMLSelectElement).value;
+    if (state.source === "overview") {
       showOverview();
       return;
     }
@@ -1617,9 +1392,9 @@ function bind(): void {
 
   el<HTMLInputElement>("#raw").addEventListener("change", (event) => {
     state.showRaw = (event.target as HTMLInputElement).checked;
-    fillGroupSelect();
+    fillSourceSelect();
     renderKpis();
-    if (state.group === "overview") {
+    if (state.source === "overview") {
       showOverview();
       return;
     }
@@ -1633,9 +1408,9 @@ function bind(): void {
   el<HTMLElement>("#datasets-table").addEventListener("click", (event) => {
     const target = (event.target as HTMLElement).closest<HTMLButtonElement>("button[data-dataset]");
     if (!target?.dataset.dataset) return;
-    state.group = target.dataset.group ?? "other";
+    state.source = target.dataset.source ?? "overview";
     state.dataset = target.dataset.dataset;
-    el<HTMLSelectElement>("#group").value = state.group;
+    el<HTMLSelectElement>("#source").value = state.source;
     fillDatasetSelect();
     showDataset();
     saveUi();
