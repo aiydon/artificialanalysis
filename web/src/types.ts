@@ -46,6 +46,8 @@ export interface SourceMeta {
   last_error?: string | null;
   records?: number;
   last_status?: string | null;
+  raw_files?: number;
+  raw_bytes?: number;
 }
 
 export interface Coverage {

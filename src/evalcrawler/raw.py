@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import gzip
 import hashlib
 import os
 import re
@@ -15,7 +16,9 @@ _SAFE = re.compile(r"[^A-Za-z0-9._-]+")
 class RawArchive:
     """Content-addressed copy of every downloaded source file.
 
-    Files are written once per SHA-256, so repeated crawls only add new bytes.
+    Every downloaded result is gzip-compressed (HTML, CSV, JSON, XLSX,
+    parquet); files are still content-addressed by the SHA-256 of the original
+    bytes, so repeated crawls only add new results.
     """
 
     def __init__(self, root: Path) -> None:
@@ -27,13 +30,15 @@ class RawArchive:
         basename = _SAFE.sub("_", basename)[:80]
         if not basename.endswith(suffix):
             basename = f"{basename}{suffix}"
+        stored = gzip.compress(content, compresslevel=6, mtime=0)
+        basename = f"{basename}.gz"
         directory = self.root / source
         directory.mkdir(parents=True, exist_ok=True)
         path = directory / f"{digest[:16]}-{basename}"
         if not path.exists():
             handle = tempfile.NamedTemporaryFile(delete=False, dir=directory)
             try:
-                handle.write(content)
+                handle.write(stored)
                 handle.flush()
                 os.fsync(handle.fileno())
                 temp_path = Path(handle.name)
@@ -46,5 +51,5 @@ class RawArchive:
             url=url,
             sha256=digest,
             path=str(path.relative_to(self.root.parent)),
-            size=len(content),
+            size=len(stored),
         )

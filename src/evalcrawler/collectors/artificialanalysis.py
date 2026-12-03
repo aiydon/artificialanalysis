@@ -163,7 +163,7 @@ class ArtificialAnalysisCollector(Collector):
         group="综合",
         homepage=f"{BASE}/leaderboards/models",
         cadence="several times per day",
-        interval=4 * 60 * 60,
+        interval=60 * 60,
         proxy=True,
         datasets=tuple(
             DatasetSpec(

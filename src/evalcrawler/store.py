@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import gzip
 import hashlib
 import json
 import logging
@@ -406,6 +407,35 @@ class Store:
                 ),
             )
 
+    def compress_raw(self, raw_root: Path) -> int:
+        """Compress legacy uncompressed raw results and update their paths."""
+        rows = list(
+            self._db.execute("SELECT DISTINCT path FROM raw_files WHERE path NOT LIKE '%.gz'")
+        )
+        count = 0
+        for row in rows:
+            old_rel = row["path"]
+            old = raw_root.parent / old_rel
+            if not old.exists():
+                continue
+            content = old.read_bytes()
+            stored = gzip.compress(content, compresslevel=6, mtime=0)
+            new_rel = old_rel + ".gz"
+            new = raw_root.parent / new_rel
+            new.parent.mkdir(parents=True, exist_ok=True)
+            if not new.exists():
+                new.write_bytes(stored)
+            with self._db:
+                self._db.execute(
+                    "UPDATE raw_files SET path = ?, size = ? WHERE path = ?",
+                    (new_rel, len(stored), old_rel),
+                )
+            old.unlink()
+            count += 1
+        if count:
+            log.info("compressed %s raw files", count)
+        return count
+
     def source_states(self) -> dict[str, SourceState]:
         rows = self._db.execute("SELECT * FROM source_state ORDER BY source").fetchall()
         return {
@@ -581,6 +611,13 @@ def write_manifest(store: Store, path: Path, sources: Iterable[SourceSpec]) -> d
         )
     }
     status = {row["dataset"]: row for row in store.dataset_status()}
+    raw_by_source = {
+        row["source"]: (row["files"], row["bytes"])
+        for row in store._db.execute(
+            "SELECT source, COUNT(*) AS files, COALESCE(SUM(size), 0) AS bytes "
+            "FROM raw_files GROUP BY source"
+        )
+    }
     states = store.source_states()
     run = store._db.execute(
         "SELECT id, started_at, finished_at, status, totals FROM runs ORDER BY id DESC LIMIT 1"
@@ -608,6 +645,8 @@ def write_manifest(store: Store, path: Path, sources: Iterable[SourceSpec]) -> d
                 "last_error": state.last_error if state else None,
                 "records": state.records if state else 0,
                 "last_status": "error" if state and state.last_error else "ok" if state else None,
+                "raw_files": raw_by_source.get(source.id, (0, 0))[0],
+                "raw_bytes": raw_by_source.get(source.id, (0, 0))[1],
             }
         )
         for spec in source.datasets:

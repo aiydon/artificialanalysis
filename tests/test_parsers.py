@@ -59,3 +59,17 @@ def test_raw_archive_deduplicates_content(tmp_path):
     assert first.sha256 == second.sha256
     assert first.path == second.path
     assert len(list((tmp_path / "raw" / "demo").iterdir())) == 1
+
+
+def test_raw_archive_compresses_html(tmp_path):
+    import gzip
+
+    from evalcrawler.raw import RawArchive
+
+    archive = RawArchive(tmp_path / "raw")
+    ref = archive.save(
+        "demo", "demo", "https://example.com/page.html", b"<html>demo</html>", ".html"
+    )
+    assert ref.path.endswith(".html.gz")
+    assert gzip.decompress((tmp_path / ref.path).read_bytes()) == b"<html>demo</html>"
+    assert ref.size < len(b"<html>demo</html>") + 20

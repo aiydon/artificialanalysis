@@ -12,14 +12,14 @@
 | [OpenCompass 司南](https://rank.opencompass.org.cn/leaderboard/llm) | 12h | 4 个数据集，222 条 | 总榜、Agent、能力表、更新历史 |
 | [SuperCLUE](https://www.superclueai.com/) | 24h | 2 个数据集，42 条 | 中文通用榜 + 单题成本 |
 | [LiveBench 2.0](https://livebench.ai/) | 24h | 4 个数据集，130 条 | 分数、成本、耗时、release |
-| [Artificial Analysis](https://artificialanalysis.ai/leaderboards/models) | **4h** | **9 个数据集，1,968 条** | LLM、provider、release、image、video、STT、TTS、chatbot、coding agent；**走代理** |
+| [Artificial Analysis](https://artificialanalysis.ai/leaderboards/models) | **1h** | **9 个数据集，1,971 条** | LLM、provider、release、image、video、STT、TTS、chatbot、coding agent；**走代理** |
 | [LMArena](https://lmarena.ai/leaderboard) | 12h | 32,445 条 | HF 官方 `leaderboard-dataset`，26 个 board 合并为一张长表 |
 | [SWE-bench](https://www.swebench.com/) | 24h | 323 条 | Multilingual / Verified / Lite / Test / Multimodal |
 | [Aider Polyglot](https://aider.chat/docs/leaderboards/) | 24h | 68 条 | 编程能力 + 成本 |
 | [LiveCodeBench](https://livecodebench.github.io/leaderboard.html) | 24h | 28 条 | 按模型聚合 generation 分数 |
 | [ARC Prize](https://arcprize.org/leaderboard) | 24h | 126 条 | ARC-AGI-1/2/3、成本与 effort |
 
-当前首轮：**10/10 个源、27/27 个数据集、38,676 条记录**。SQLite 约 55 MB，原始文件约 28 MB。
+当前：**10/10 个源、27/27 个数据集、38,679 条记录**。SQLite 约 56 MB，原始文件约 4.6 MB（全部 raw 已 gzip）。
 
 ### 代理
 
@@ -46,13 +46,13 @@
 原始文件：
 
 ```
-data/raw/artificialanalysis/<sha16>-<filename>.html
-data/raw/lmarena/<sha16>-<board>.parquet
-data/raw/swebench/<sha16>-leaderboard.html
+data/raw/artificialanalysis/<sha16>-<filename>.html.gz
+data/raw/lmarena/<sha16>-<board>.parquet.gz
+data/raw/swebench/<sha16>-leaderboard.html.gz
 ...
 ```
 
-同一 URL 内容不变不会新增文件；AA 每 4 小时抓一次，因此会保留更密的原始快照。LMArena 通过官方 HF parquet 读取 26 个 `latest` board，避免被网页 Cloudflare 拦截。
+同一 URL 内容不变不会新增文件；AA 每 1 小时抓一次，因此会保留更密的原始快照。所有原始结果（HTML/CSV/JSON/XLSX/parquet）统一存为 `.gz` 内容寻址文件，压缩后仍可无损回放。LMArena 通过官方 HF parquet 读取 26 个 `latest` board，避免被网页 Cloudflare 拦截。
 
 ### 按时点检索
 
@@ -80,7 +80,7 @@ ORDER BY json_extract(payload,'$.rating') DESC LIMIT 10;"
 ```
 2026-12-03 20:36:57 | INFO | + epoch_models / Gemini 4 Neon │ Model=Gemini 4 Neon · eci=171.58
 2026-12-03 20:36:57 | INFO | ~ lmarena_leaderboards / text/overall/GPT-6 │ rating: 1500 -> 1502
-2026-12-03 21:10:06 | INFO | source Artificial Analysis | ok | 9/9 datasets | 1,968 records | +0 new | ~25 changed | -0 removed | 6.9s
+2026-12-03 22:12:27 | INFO | source Artificial Analysis | ok | 9/9 datasets | 1,971 records | +0 new | ~0 changed | -0 removed | 5.8s
 ```
 
 - 每个源整体完成后再输出一行 `source ...`，汇总该源下的全部数据集、记录、增删改、耗时和错误。
@@ -119,7 +119,7 @@ make export                # JSONL/CSV + datasets.json
 - 左侧按**源头**选择，数据集下拉只显示该源下的数据集；Overview 的覆盖表也按源展示。
 - **Trends**：单条记录的 `changes` 历史。
 - **Runs**：每个数据集每次抓取的新增/变化/删除/耗时/错误。
-- 源状态表：每个源的数据集数、记录数、更新间隔、下次到期、代理与错误。
+- 源状态表：每个源的数据集数、记录数、压缩 raw 文件数/大小、更新间隔、下次到期、代理与错误。
 - API：`/api/summary`、`/api/records?at=...`、`/api/history`、`/api/timeline?dataset=&keys=`、`/api/runs`。
 
 ## 结构
@@ -155,6 +155,7 @@ web/src/
 - **httpx**：共享 Client、连接池、240s 超时。
 - **tenacity**：传输错误、408/425/429/5xx 指数退避 + 抖动；默认 4 次重试。
 - **pydantic**：Settings、DatasetSpec、SourceSpec、DatasetBatch、SourceState、RunReport。
+- **gzip**：所有 raw 结果统一压缩，按原始内容的 SHA-256 内容寻址。
 - **parsel**：Aider/SWE-bench HTML、Artificial Analysis Next.js flight payload。
 - **pyarrow**：LMArena 官方 parquet。
 - **openpyxl**：SuperCLUE XLSX。

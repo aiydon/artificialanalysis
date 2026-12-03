@@ -3,6 +3,7 @@ import {
   compareCells,
   escapeHtml,
   flatten,
+  formatBytes,
   formatInterval,
   formatTime,
   formatValue,
@@ -185,6 +186,11 @@ function renderKpis(): void {
       "Data coverage",
       coverage ? `${coverage.with_data}/${coverage.total}` : `${visibleDatasets().length}`,
       coverage?.missing.length ? `${coverage.missing.length} missing` : "all datasets present",
+    ],
+    [
+      "Raw archive",
+      formatBytes((summary.sources ?? []).reduce((sum, item) => sum + (item.raw_bytes ?? 0), 0)),
+      `${(summary.sources ?? []).reduce((sum, item) => sum + (item.raw_files ?? 0), 0)} files · gzip`,
     ],
   ];
   const box = el<HTMLElement>("#kpis");
@@ -424,7 +430,7 @@ function renderOverview(): void {
   }
   const sourceTable = document.createElement("table");
   sourceTable.innerHTML =
-    "<thead><tr><th>source</th><th>group</th><th>interval</th><th>records</th><th>last success</th><th>next due</th><th>proxy</th><th>error</th></tr></thead>";
+    "<thead><tr><th>source</th><th>group</th><th>interval</th><th>records</th><th>raw</th><th>last success</th><th>next due</th><th>proxy</th><th>error</th></tr></thead>";
   const sourceBody = document.createElement("tbody");
   for (const source of sources) {
     const row = document.createElement("tr");
@@ -433,6 +439,7 @@ function renderOverview(): void {
       source.group,
       formatInterval(source.interval),
       (source.records ?? 0).toLocaleString(),
+      `${source.raw_files ?? 0} / ${formatBytes(source.raw_bytes)}`,
       formatTime(source.last_success_at),
       formatTime(source.next_due_at),
       source.proxy ? "yes" : "no",

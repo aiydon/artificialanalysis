@@ -15,6 +15,18 @@ export function formatValue(value: unknown): string {
   return String(value);
 }
 
+export function formatBytes(bytes: number | undefined): string {
+  if (!bytes) return "0 B";
+  const units = ["B", "KB", "MB", "GB"];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return `${value.toFixed(value >= 10 || unit === 0 ? 0 : 1)} ${units[unit]}`;
+}
+
 export function formatInterval(seconds: number | undefined): string {
   if (!seconds) return "—";
   if (seconds % 86400 === 0) return `${seconds / 86400}d`;

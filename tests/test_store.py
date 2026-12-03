@@ -107,6 +107,41 @@ def test_stats_decodes_totals(tmp_path):
     store.close()
 
 
+def test_compress_legacy_raw_files(tmp_path):
+    from pathlib import Path
+
+    store = Store(tmp_path / "evals.db")
+    raw_dir = tmp_path / "raw"
+    old = raw_dir / "demo" / "old.html"
+    old.parent.mkdir(parents=True)
+    old.write_bytes(b"<html>" + b"x" * 1000 + b"</html>")
+    run = store.begin("t0")
+    batch_with_raw = DatasetBatch(
+        dataset="demo",
+        label="Demo",
+        group="Demo",
+        key=("model",),
+        records=[{"model": "m1"}],
+        raw=(
+            RawRef(
+                source="demo",
+                dataset="demo",
+                url="https://example.com/old.html",
+                sha256="a" * 64,
+                path="raw/demo/old.html",
+                size=1013,
+            ),
+        ),
+    )
+    store.apply_dataset(run, batch_with_raw, "t1")
+    assert store.compress_raw(raw_dir) == 1
+    row = store._db.execute("SELECT path, size FROM raw_files").fetchone()
+    assert row["path"].endswith(".html.gz")
+    assert row["size"] < 1013
+    assert not old.exists()
+    store.close()
+
+
 def test_legacy_database_is_archived(tmp_path):
     path = tmp_path / "evals.db"
     connection = sqlite3.connect(path)
