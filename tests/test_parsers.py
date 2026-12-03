@@ -61,7 +61,7 @@ def test_raw_archive_deduplicates_content(tmp_path):
     assert len(list((tmp_path / "raw" / "demo").iterdir())) == 1
 
 
-def test_raw_archive_compresses_html(tmp_path):
+def test_raw_archive_compresses_results(tmp_path):
     import gzip
 
     from evalcrawler.raw import RawArchive

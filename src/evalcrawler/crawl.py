@@ -167,7 +167,6 @@ def run_once(
     ok_datasets: list[str] = []
     sources_ok = 0
     source_reports: list[SourceReport] = []
-    store.compress_raw(settings.raw_dir)
     raw = RawArchive(settings.raw_dir)
     states = store.source_states()
     source_started = {collector.spec.id: time.monotonic() for collector in selected}

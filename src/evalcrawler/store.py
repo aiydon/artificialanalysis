@@ -1,10 +1,8 @@
 from __future__ import annotations
 
 import csv
-import gzip
 import hashlib
 import json
-import logging
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
@@ -18,8 +16,6 @@ from .models import (
     SourceState,
 )
 from .parsers import record_key
-
-log = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 4
 
@@ -152,48 +148,9 @@ def _diff(old: dict[str, Any], new: dict[str, Any], limit: int = 3) -> str:
     return " · ".join(parts)[:220] or _preview(new)
 
 
-def _archive_legacy(path: Path) -> None:
-    if not path.exists():
-        return
-    try:
-        connection = sqlite3.connect(path)
-        tables = {
-            row[0]
-            for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")
-        }
-        connection.close()
-    except sqlite3.DatabaseError:
-        return
-    if "meta" in tables or "records" in tables:
-        return
-    backup = path.with_name(f"{path.stem}.legacy-{datetime.now():%Y%m%d%H%M%S}{path.suffix}")
-    path.rename(backup)
-    log.warning("archived incompatible database to %s", backup)
-
-
-def _database_version(path: Path) -> int:
-    if not path.exists():
-        return 0
-    try:
-        connection = sqlite3.connect(path)
-        version = int(connection.execute("PRAGMA user_version").fetchone()[0])
-        connection.close()
-        return version
-    except sqlite3.DatabaseError:
-        return 0
-
-
 class Store:
     def __init__(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        _archive_legacy(path)
-        version = _database_version(path)
-        if version not in (0, SCHEMA_VERSION) and path.exists():
-            backup = path.with_name(
-                f"{path.stem}.v{version}-{datetime.now():%Y%m%d%H%M%S}{path.suffix}"
-            )
-            path.rename(backup)
-            log.warning("archived schema v%s database to %s", version, backup)
         self.path = path
         self._db = sqlite3.connect(path)
         self._db.row_factory = sqlite3.Row
@@ -407,35 +364,6 @@ class Store:
                 ),
             )
 
-    def compress_raw(self, raw_root: Path) -> int:
-        """Compress legacy uncompressed raw results and update their paths."""
-        rows = list(
-            self._db.execute("SELECT DISTINCT path FROM raw_files WHERE path NOT LIKE '%.gz'")
-        )
-        count = 0
-        for row in rows:
-            old_rel = row["path"]
-            old = raw_root.parent / old_rel
-            if not old.exists():
-                continue
-            content = old.read_bytes()
-            stored = gzip.compress(content, compresslevel=6, mtime=0)
-            new_rel = old_rel + ".gz"
-            new = raw_root.parent / new_rel
-            new.parent.mkdir(parents=True, exist_ok=True)
-            if not new.exists():
-                new.write_bytes(stored)
-            with self._db:
-                self._db.execute(
-                    "UPDATE raw_files SET path = ?, size = ? WHERE path = ?",
-                    (new_rel, len(stored), old_rel),
-                )
-            old.unlink()
-            count += 1
-        if count:
-            log.info("compressed %s raw files", count)
-        return count
-
     def source_states(self) -> dict[str, SourceState]:
         rows = self._db.execute("SELECT * FROM source_state ORDER BY source").fetchall()
         return {
@@ -542,7 +470,8 @@ class Store:
         ]
         raw = self._db.execute(
             "SELECT source, COUNT(*) AS files, COALESCE(SUM(size), 0) AS bytes "
-            "FROM raw_files GROUP BY source ORDER BY source"
+            "FROM (SELECT DISTINCT source, path, size FROM raw_files) "
+            "GROUP BY source ORDER BY source"
         ).fetchall()
         return {
             "last_run": last_run,
@@ -615,7 +544,8 @@ def write_manifest(store: Store, path: Path, sources: Iterable[SourceSpec]) -> d
         row["source"]: (row["files"], row["bytes"])
         for row in store._db.execute(
             "SELECT source, COUNT(*) AS files, COALESCE(SUM(size), 0) AS bytes "
-            "FROM raw_files GROUP BY source"
+            "FROM (SELECT DISTINCT source, path, size FROM raw_files) "
+            "GROUP BY source"
         )
     }
     states = store.source_states()
