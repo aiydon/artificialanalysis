@@ -13,9 +13,10 @@ class EpochCollector(Collector):
     spec = SourceSpec(
         id="epoch",
         label="Epoch AI",
-        group="Epoch AI",
+        group="综合",
         homepage="https://epoch.ai/benchmarks",
         cadence="daily",
+        interval=24 * 60 * 60,
         datasets=(
             DatasetSpec(
                 dataset="epoch_models",

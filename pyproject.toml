@@ -1,6 +1,6 @@
 [project]
 name = "eval-crawler"
-version = "0.3.0"
+version = "0.4.0"
 description = "Incremental archive of public AI leaderboards"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -10,6 +10,8 @@ dependencies = [
     "openpyxl>=3.1.5",
     "parsel>=1.12.1",
     "pydantic>=2.14.4",
+    "loguru>=0.7.3",
+    "pyarrow>=26.0.1",
     "tenacity>=9.2.1",
     "tqdm>=4.70.1",
 ]

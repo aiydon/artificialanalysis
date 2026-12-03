@@ -24,9 +24,10 @@ class LiveBenchCollector(Collector):
     spec = SourceSpec(
         id="livebench",
         label="LiveBench 2.0",
-        group="LiveBench",
+        group="综合",
         homepage="https://livebench.ai/",
         cadence="one release every 2-3 weeks",
+        interval=24 * 60 * 60,
         datasets=(
             DatasetSpec(
                 dataset="livebench_scores",

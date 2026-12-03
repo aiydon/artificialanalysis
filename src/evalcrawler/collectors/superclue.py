@@ -36,9 +36,10 @@ class SuperCLUECollector(Collector):
     spec = SourceSpec(
         id="superclue",
         label="SuperCLUE",
-        group="SuperCLUE",
+        group="中文",
         homepage="https://www.superclueai.com/",
         cadence="monthly general board; frequent special boards",
+        interval=24 * 60 * 60,
         datasets=(
             DatasetSpec(
                 dataset="superclue_general",

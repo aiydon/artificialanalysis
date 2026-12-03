@@ -2,38 +2,41 @@ SHELL := /bin/bash
 .DEFAULT_GOAL := help
 
 DATA_DIR ?= data
-INTERVAL ?= 14400
 TIMEOUT ?= 240
 RETRIES ?= 4
 WORKERS ?= 4
 JITTER ?= 0.1
-PROXY ?=
+PROXY ?= http://127.0.0.1:7890
 PORT ?= 8501
+LOG_LIMIT ?= 80
+SOURCE ?=
 PY := uv run
 WEB := web
+CRAWL := uv run eval-crawler --data-dir "$(DATA_DIR)" --timeout $(TIMEOUT) \
+	--retries $(RETRIES) --workers $(WORKERS) --log-limit $(LOG_LIMIT) \
+	--proxy "$(PROXY)" $(if $(SOURCE),--source $(SOURCE),)
 
-.PHONY: help install lock once daemon start stop status logs export stats datasets dashboard \
-	web-install web-check test check fmt typecheck clean
+.PHONY: help install lock crawl due daemon start stop status logs export stats datasets \
+	dashboard test fmt typecheck check clean
 
 help:
-	@echo "Sources: Epoch AI · OpenCompass · SuperCLUE · LiveBench"
-	@echo "make install          python + bun dependencies"
-	@echo "make once             crawl all sources once"
-	@echo "make daemon           crawl in the foreground (Ctrl-C to stop)"
-	@echo "make start            crawl in the background (logs to $(DATA_DIR)/crawler.log)"
-	@echo "make stop             stop the background crawler"
-	@echo "make status           check the background crawler"
-	@echo "make logs             follow the background crawler log"
-	@echo "make dashboard        open the bun/eCharts dashboard on :$(PORT)"
-	@echo "make export           re-export latest data + raw paths"
-	@echo "make stats            last run, records and raw archive size"
-	@echo "make datasets         list sources and datasets"
-	@echo "make test             python tests"
-	@echo "make fmt              uv format + prettier"
-	@echo "make typecheck        uv tool run ty check + bun tsc"
-	@echo "make check            format + typecheck + tests"
+	@echo "Sources: Epoch · OpenCompass · SuperCLUE · LiveBench · Artificial Analysis · LMArena · SWE-bench · Aider · LiveCodeBench · ARC Prize"
+	@echo "make install       uv sync + bun install"
+	@echo "make crawl         crawl every source once (SOURCE=aider limits it)"
+	@echo "make due           crawl only sources whose own interval elapsed"
+	@echo "make daemon        foreground scheduler, per-source intervals"
+	@echo "make start         background scheduler (log: $(DATA_DIR)/crawler.log)"
+	@echo "make stop          stop background scheduler"
+	@echo "make status        scheduler pid status"
+	@echo "make logs          follow scheduler log"
+	@echo "make dashboard     Bun dashboard on :$(PORT)"
+	@echo "make export        write JSONL/CSV + dashboard manifest"
+	@echo "make stats         DB coverage + source freshness + raw size"
+	@echo "make datasets      source intervals and datasets"
+	@echo "make check         format check + Python/TypeScript checks + tests"
 	@echo ""
-	@echo "Optional: make once PROXY=http://127.0.0.1:7890 TIMEOUT=300 WORKERS=4"
+	@echo "PROXY=$(PROXY) is used only by proxy=True sources (Artificial Analysis)."
+	@echo "Example: make crawl SOURCE=aider PROXY=  # direct only"
 
 install:
 	uv sync
@@ -41,24 +44,26 @@ install:
 
 lock:
 	uv lock
-	cd $(WEB) && bun install
+	cd $(WEB) && bun install --frozen-lockfile
 
-once:
-	$(PY) eval-crawler --data-dir "$(DATA_DIR)" --timeout $(TIMEOUT) --retries $(RETRIES) \
-		--workers $(WORKERS) $(if $(PROXY),--proxy "$(PROXY)") once
+crawl:
+	$(CRAWL) crawl
+
+due:
+	$(CRAWL) due
 
 daemon:
-	$(PY) eval-crawler --data-dir "$(DATA_DIR)" --timeout $(TIMEOUT) --retries $(RETRIES) \
-		--workers $(WORKERS) $(if $(PROXY),--proxy "$(PROXY)") daemon --interval $(INTERVAL) --jitter $(JITTER)
+	$(CRAWL) daemon --jitter $(JITTER)
 
 start: install
 	@mkdir -p "$(DATA_DIR)"
 	@if [ -f "$(DATA_DIR)/crawler.pid" ] && kill -0 "$$(cat "$(DATA_DIR)/crawler.pid")" 2>/dev/null; then \
 		echo "already running (pid $$(cat "$(DATA_DIR)/crawler.pid"))"; exit 1; \
 	fi
-	@nohup .venv/bin/eval-crawler --data-dir "$(DATA_DIR)" --timeout $(TIMEOUT) --retries $(RETRIES) \
-		--workers $(WORKERS) $(if $(PROXY),--proxy "$(PROXY)") daemon --interval $(INTERVAL) --jitter $(JITTER) \
-		>> "$(DATA_DIR)/crawler.log" 2>&1 & echo $$! > "$(DATA_DIR)/crawler.pid"
+	@nohup .venv/bin/eval-crawler --data-dir "$(DATA_DIR)" --timeout $(TIMEOUT) \
+		--retries $(RETRIES) --workers $(WORKERS) --log-limit $(LOG_LIMIT) \
+		--proxy "$(PROXY)" $(if $(SOURCE),--source $(SOURCE),) \
+		daemon --jitter $(JITTER) >> "$(DATA_DIR)/crawler.log" 2>&1 & echo $$! > "$(DATA_DIR)/crawler.pid"
 	@echo "started pid $$(cat "$(DATA_DIR)/crawler.pid"); log: $(DATA_DIR)/crawler.log"
 
 stop:
@@ -76,16 +81,16 @@ status:
 	fi
 
 logs:
-	@tail -n 50 -F "$(DATA_DIR)/crawler.log"
+	@tail -n 80 -F "$(DATA_DIR)/crawler.log"
 
 export:
-	$(PY) eval-crawler --data-dir "$(DATA_DIR)" export
+	uv run eval-crawler --data-dir "$(DATA_DIR)" export
 
 stats:
-	$(PY) eval-crawler --data-dir "$(DATA_DIR)" stats
+	uv run eval-crawler --data-dir "$(DATA_DIR)" stats
 
 datasets:
-	$(PY) eval-crawler datasets
+	uv run eval-crawler datasets
 
 web-install:
 	cd $(WEB) && bun install --frozen-lockfile
@@ -93,10 +98,6 @@ web-install:
 dashboard: web-install
 	cd $(WEB) && EVAL_DB="$(abspath $(DATA_DIR)/evals.db)" \
 		EVAL_MANIFEST="$(abspath $(DATA_DIR)/datasets.json)" PORT=$(PORT) bun run start
-
-web-check:
-	cd $(WEB) && bun run check
-	cd $(WEB) && bun run format:check
 
 test:
 	$(PY) pytest

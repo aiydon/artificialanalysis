@@ -5,22 +5,25 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict
 
-# Epoch refreshes daily, OpenCompass several times a week, LiveBench every ~2
-# weeks and SuperCLUE monthly. Four hours keeps the archive current while
-# keeping the load on four public leaderboards low.
-DEFAULT_INTERVAL = 4 * 60 * 60.0
+# Artificial Analysis is normally only reachable through a local HTTP proxy.
+DEFAULT_PROXY = "http://127.0.0.1:7890"
+DEFAULT_TIMEOUT = 240.0
+DEFAULT_RETRIES = 4
+DEFAULT_WORKERS = 4
+DEFAULT_RECORD_LOG_LIMIT = 80
 
 
 class Settings(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     data_dir: Path = Path("data")
-    proxy: str | None = None
-    timeout: float = 240.0
-    retries: int = 4
-    interval: float = DEFAULT_INTERVAL
+    proxy: str | None = DEFAULT_PROXY
+    timeout: float = DEFAULT_TIMEOUT
+    retries: int = DEFAULT_RETRIES
+    workers: int = DEFAULT_WORKERS
     jitter: float = 0.1
-    workers: int = 4
+    record_log_limit: int = DEFAULT_RECORD_LOG_LIMIT
+    sources: tuple[str, ...] = ()
 
     @property
     def db_path(self) -> Path:
@@ -43,10 +46,10 @@ def settings_from_env() -> Settings:
     """Defaults come from EVAL_* environment variables; CLI flags override them."""
     return Settings(
         data_dir=Path(os.getenv("EVAL_DATA_DIR", "data")),
-        proxy=os.getenv("EVAL_PROXY") or None,
-        timeout=float(os.getenv("EVAL_TIMEOUT", "240")),
-        retries=int(os.getenv("EVAL_RETRIES", "4")),
-        interval=float(os.getenv("EVAL_INTERVAL", str(DEFAULT_INTERVAL))),
+        proxy=os.getenv("EVAL_PROXY", DEFAULT_PROXY) or None,
+        timeout=float(os.getenv("EVAL_TIMEOUT", str(DEFAULT_TIMEOUT))),
+        retries=int(os.getenv("EVAL_RETRIES", str(DEFAULT_RETRIES))),
+        workers=int(os.getenv("EVAL_WORKERS", str(DEFAULT_WORKERS))),
         jitter=float(os.getenv("EVAL_JITTER", "0.1")),
-        workers=int(os.getenv("EVAL_WORKERS", "4")),
+        record_log_limit=int(os.getenv("EVAL_RECORD_LOG_LIMIT", str(DEFAULT_RECORD_LOG_LIMIT))),
     )

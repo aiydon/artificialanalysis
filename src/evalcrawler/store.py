@@ -9,12 +9,18 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
-from .models import DatasetBatch, DatasetStats, SourceSpec
+from .models import (
+    ChangeEvent,
+    DatasetBatch,
+    DatasetStats,
+    SourceSpec,
+    SourceState,
+)
 from .parsers import record_key
 
 log = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 SCHEMA = """
 PRAGMA journal_mode=WAL;
@@ -75,8 +81,18 @@ CREATE TABLE IF NOT EXISTS raw_files (
     PRIMARY KEY (dataset, sha256)
 );
 
+CREATE TABLE IF NOT EXISTS source_state (
+    source TEXT PRIMARY KEY,
+    interval INTEGER NOT NULL,
+    last_attempt_at TEXT,
+    last_success_at TEXT,
+    next_due_at TEXT,
+    last_error TEXT,
+    records INTEGER NOT NULL DEFAULT 0
+);
+
 CREATE INDEX IF NOT EXISTS changes_lookup ON changes (dataset, record_key, id);
-CREATE INDEX IF NOT EXISTS changes_time ON changes (dataset, id);
+CREATE INDEX IF NOT EXISTS changes_time ON changes (dataset, observed_at, id);
 CREATE INDEX IF NOT EXISTS records_active ON records (dataset, active);
 CREATE INDEX IF NOT EXISTS raw_files_source ON raw_files (source, first_seen);
 
@@ -105,6 +121,36 @@ def canonical(record: dict[str, Any]) -> str:
     return json.dumps(record, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
+def _preview(record: dict[str, Any], limit: int = 3) -> str:
+    parts = []
+    for key, value in record.items():
+        if key.startswith("_") or isinstance(value, (dict, list, tuple)):
+            continue
+        if value is None:
+            continue
+        text = str(value)
+        if len(text) > 70:
+            text = text[:67] + "..."
+        parts.append(f"{key}={text}")
+        if len(parts) >= limit:
+            break
+    return " · ".join(parts)[:220]
+
+
+def _diff(old: dict[str, Any], new: dict[str, Any], limit: int = 3) -> str:
+    parts = []
+    for key in sorted(set(old) | set(new)):
+        if key.startswith("_") or key in {"task", "board"}:
+            continue
+        before, after = old.get(key), new.get(key)
+        if before == after or isinstance(before, (dict, list)) or isinstance(after, (dict, list)):
+            continue
+        parts.append(f"{key}: {before!r} -> {after!r}")
+        if len(parts) >= limit:
+            break
+    return " · ".join(parts)[:220] or _preview(new)
+
+
 def _archive_legacy(path: Path) -> None:
     if not path.exists():
         return
@@ -124,10 +170,29 @@ def _archive_legacy(path: Path) -> None:
     log.warning("archived incompatible database to %s", backup)
 
 
+def _database_version(path: Path) -> int:
+    if not path.exists():
+        return 0
+    try:
+        connection = sqlite3.connect(path)
+        version = int(connection.execute("PRAGMA user_version").fetchone()[0])
+        connection.close()
+        return version
+    except sqlite3.DatabaseError:
+        return 0
+
+
 class Store:
     def __init__(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         _archive_legacy(path)
+        version = _database_version(path)
+        if version not in (0, SCHEMA_VERSION) and path.exists():
+            backup = path.with_name(
+                f"{path.stem}.v{version}-{datetime.now():%Y%m%d%H%M%S}{path.suffix}"
+            )
+            path.rename(backup)
+            log.warning("archived schema v%s database to %s", version, backup)
         self.path = path
         self._db = sqlite3.connect(path)
         self._db.row_factory = sqlite3.Row
@@ -157,6 +222,7 @@ class Store:
         updated: list[tuple[str, str, str]] = []
         unchanged: list[str] = []
         changes: list[tuple[str, str, str, str]] = []
+        events: list[ChangeEvent] = []
         seen: set[str] = set()
 
         for key, record in unique.items():
@@ -167,9 +233,31 @@ class Store:
             if previous is None:
                 inserted.append((key, payload, digest))
                 changes.append((key, observed_at, "insert", payload))
+                events.append(
+                    ChangeEvent(
+                        dataset=batch.dataset,
+                        key=key,
+                        change="insert",
+                        observed_at=observed_at,
+                        summary=_preview(record),
+                    )
+                )
             elif previous[0] != digest or not previous[1]:
                 updated.append((key, payload, digest))
                 changes.append((key, observed_at, "update", payload))
+                try:
+                    before = json.loads(previous[2])
+                except json.JSONDecodeError:
+                    before = {}
+                events.append(
+                    ChangeEvent(
+                        dataset=batch.dataset,
+                        key=key,
+                        change="update",
+                        observed_at=observed_at,
+                        summary=_diff(before, record),
+                    )
+                )
             else:
                 unchanged.append(key)
 
@@ -178,6 +266,20 @@ class Store:
             for key, previous in existing.items()
             if key not in seen and previous[1]
         ]
+        for key, payload in removed:
+            try:
+                before = json.loads(payload)
+            except json.JSONDecodeError:
+                before = {}
+            events.append(
+                ChangeEvent(
+                    dataset=batch.dataset,
+                    key=key,
+                    change="remove",
+                    observed_at=observed_at,
+                    summary=_preview(before),
+                )
+            )
 
         with self._db:
             self._db.executemany(
@@ -246,6 +348,7 @@ class Store:
             unchanged=len(unchanged),
             removed=len(removed),
             duration_ms=duration_ms,
+            events=events,
         )
         self._save_dataset_run(run_id, stats)
         return stats
@@ -282,12 +385,70 @@ class Store:
                 (finished_at, status, json.dumps(totals, ensure_ascii=False), run_id),
             )
 
+    def set_source_state(self, state: SourceState) -> None:
+        with self._db:
+            self._db.execute(
+                "INSERT INTO source_state "
+                "(source, interval, last_attempt_at, last_success_at, next_due_at,"
+                " last_error, records) VALUES (?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(source) DO UPDATE SET "
+                " interval = excluded.interval, last_attempt_at = excluded.last_attempt_at,"
+                " last_success_at = excluded.last_success_at, next_due_at = excluded.next_due_at,"
+                " last_error = excluded.last_error, records = excluded.records",
+                (
+                    state.source,
+                    state.interval,
+                    state.last_attempt_at,
+                    state.last_success_at,
+                    state.next_due_at,
+                    state.last_error,
+                    state.records,
+                ),
+            )
+
+    def source_states(self) -> dict[str, SourceState]:
+        rows = self._db.execute("SELECT * FROM source_state ORDER BY source").fetchall()
+        return {
+            row["source"]: SourceState(
+                source=row["source"],
+                interval=row["interval"],
+                last_attempt_at=row["last_attempt_at"],
+                last_success_at=row["last_success_at"],
+                next_due_at=row["next_due_at"],
+                last_error=row["last_error"],
+                records=row["records"],
+            )
+            for row in rows
+        }
+
     def latest(self, dataset: str) -> list[sqlite3.Row]:
         return list(
             self._db.execute(
                 "SELECT record_key, payload, first_seen, last_seen, last_changed "
                 "FROM latest WHERE dataset = ? ORDER BY record_key",
                 (dataset,),
+            )
+        )
+
+    def as_of(self, dataset: str, observed_at: str) -> list[sqlite3.Row]:
+        """Rows whose newest change at or before ``observed_at`` is not a removal."""
+        return list(
+            self._db.execute(
+                """
+                WITH ranked AS (
+                    SELECT record_key, payload, observed_at, change,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY record_key ORDER BY id DESC
+                           ) AS rn
+                    FROM changes
+                    WHERE dataset = ? AND observed_at <= ?
+                )
+                SELECT record_key, payload, observed_at
+                FROM ranked
+                WHERE rn = 1 AND change != 'remove'
+                ORDER BY record_key
+                """,
+                (dataset, observed_at),
             )
         )
 
@@ -300,6 +461,41 @@ class Store:
             )
         )
 
+    def changes_for(self, dataset: str, keys: Iterable[str] | None = None) -> list[sqlite3.Row]:
+        values = [key for key in (keys or []) if key]
+        if values:
+            placeholders = ",".join("?" for _ in values)
+            sql = (
+                "SELECT record_key, observed_at, change, payload FROM changes "
+                f"WHERE dataset = ? AND record_key IN ({placeholders}) ORDER BY id"
+            )
+            params: tuple[Any, ...] = (dataset, *values)
+        else:
+            sql = (
+                "SELECT record_key, observed_at, change, payload FROM changes "
+                "WHERE dataset = ? ORDER BY id"
+            )
+            params = (dataset,)
+        return list(self._db.execute(sql, params))
+
+    def dataset_status(self) -> list[dict[str, Any]]:
+        return [
+            dict(row)
+            for row in self._db.execute(
+                """
+                SELECT d.dataset, d.ok, d.error, d.records, d.inserted, d.updated,
+                       d.unchanged, d.removed, d.duration_ms, d.run_id,
+                       r.started_at, r.finished_at, r.status
+                FROM dataset_runs AS d
+                JOIN runs AS r ON r.id = d.run_id
+                WHERE d.run_id = (
+                    SELECT MAX(run_id) FROM dataset_runs WHERE dataset = d.dataset
+                )
+                ORDER BY d.dataset
+                """
+            )
+        ]
+
     def stats(self) -> dict[str, Any]:
         run = self._db.execute(
             "SELECT id, started_at, finished_at, status, totals FROM runs ORDER BY id DESC LIMIT 1"
@@ -310,7 +506,8 @@ class Store:
         datasets = [
             dict(row)
             for row in self._db.execute(
-                "SELECT dataset, COUNT(*) AS active FROM latest GROUP BY dataset ORDER BY dataset"
+                "SELECT dataset, COUNT(*) AS active, MAX(last_changed) AS last_changed "
+                "FROM latest GROUP BY dataset ORDER BY dataset"
             )
         ]
         raw = self._db.execute(
@@ -322,6 +519,9 @@ class Store:
             "active_records": sum(row["active"] for row in datasets),
             "datasets": datasets,
             "raw_archive": [dict(row) for row in raw],
+            "source_state": {
+                key: value.model_dump() for key, value in self.source_states().items()
+            },
         }
 
 
@@ -372,7 +572,7 @@ def export_latest(store: Store, out_dir: Path, datasets: Iterable[str]) -> dict[
 
 
 def write_manifest(store: Store, path: Path, sources: Iterable[SourceSpec]) -> dict[str, Any]:
-    """Write the catalog and source metadata consumed by the Bun dashboard."""
+    """Write the catalog, freshness and coverage consumed by the Bun dashboard."""
     counts = {
         row["dataset"]: (row["active"], row["last_changed"])
         for row in store._db.execute(
@@ -380,6 +580,8 @@ def write_manifest(store: Store, path: Path, sources: Iterable[SourceSpec]) -> d
             "FROM latest GROUP BY dataset"
         )
     }
+    status = {row["dataset"]: row for row in store.dataset_status()}
+    states = store.source_states()
     run = store._db.execute(
         "SELECT id, started_at, finished_at, status, totals FROM runs ORDER BY id DESC LIMIT 1"
     ).fetchone()
@@ -390,6 +592,7 @@ def write_manifest(store: Store, path: Path, sources: Iterable[SourceSpec]) -> d
     source_rows = []
     datasets = []
     for source in sources:
+        state = states.get(source.id)
         source_rows.append(
             {
                 "id": source.id,
@@ -397,10 +600,17 @@ def write_manifest(store: Store, path: Path, sources: Iterable[SourceSpec]) -> d
                 "group": source.group,
                 "homepage": source.homepage,
                 "cadence": source.cadence,
+                "interval": source.interval,
+                "proxy": source.proxy,
+                "last_attempt_at": state.last_attempt_at if state else None,
+                "last_success_at": state.last_success_at if state else None,
+                "next_due_at": state.next_due_at if state else None,
+                "last_error": state.last_error if state else None,
             }
         )
         for spec in source.datasets:
             active, changed = counts.get(spec.dataset, (0, None))
+            latest = status.get(spec.dataset, {})
             datasets.append(
                 {
                     "dataset": spec.dataset,
@@ -411,6 +621,9 @@ def write_manifest(store: Store, path: Path, sources: Iterable[SourceSpec]) -> d
                     "dashboard": spec.dashboard,
                     "count": active,
                     "last_changed": changed,
+                    "last_run_at": latest.get("started_at"),
+                    "last_status": latest.get("status"),
+                    "last_error": latest.get("error"),
                 }
             )
     payload = {

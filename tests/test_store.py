@@ -114,3 +114,27 @@ def test_legacy_database_is_archived(tmp_path):
     store = Store(path)
     store.close()
     assert list(tmp_path.glob("evals.legacy-*.db"))
+
+
+def test_as_of_and_source_state(tmp_path):
+    store = Store(tmp_path / "evals.db")
+    first = store.begin("t0")
+    store.apply_dataset(first, batch([{"model": "m1", "score": 1}]), "2026-01-01T00:00:00+00:00")
+    second = store.begin("t1")
+    store.apply_dataset(
+        second,
+        batch([{"model": "m1", "score": 2}, {"model": "m2", "score": 3}]),
+        "2026-01-02T00:00:00+00:00",
+    )
+    as_of = store.as_of("demo", "2026-01-01T12:00:00+00:00")
+    assert [(row["record_key"], json.loads(row["payload"])["score"]) for row in as_of] == [
+        ("m1", 1)
+    ]
+
+    from evalcrawler.models import SourceState
+
+    store.set_source_state(SourceState(source="demo", interval=3600, next_due_at="2026-01-03"))
+    state = store.source_states()["demo"]
+    assert state.interval == 3600
+    assert store.stats()["source_state"]["demo"]["next_due_at"] == "2026-01-03"
+    store.close()

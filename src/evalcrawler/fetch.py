@@ -1,18 +1,16 @@
 from __future__ import annotations
 
-import logging
 from typing import Any
 
 import httpx
+from loguru import logger
 from tenacity import (
+    RetryCallState,
     Retrying,
-    before_sleep_log,
     retry_if_exception_type,
     stop_after_attempt,
-    wait_exponential_jitter,
+    wait_random_exponential,
 )
-
-log = logging.getLogger(__name__)
 
 HEADERS = {
     "User-Agent": (
@@ -33,6 +31,20 @@ class RetryableStatus(RuntimeError):
     def __init__(self, status: int, url: str) -> None:
         super().__init__(f"{url}: HTTP {status}")
         self.status = status
+        self.url = url
+
+
+def _before_sleep(retry_state: RetryCallState) -> None:
+    exc = retry_state.outcome.exception() if retry_state.outcome else None
+    logger.warning(
+        "retry {}/{} in {:.1f}s: {}",
+        retry_state.attempt_number,
+        retry_state.retry_object.stop.max_attempt_number
+        if hasattr(retry_state.retry_object.stop, "max_attempt_number")
+        else "?",
+        retry_state.next_action.sleep if retry_state.next_action else 0,
+        exc,
+    )
 
 
 class Fetcher:
@@ -56,9 +68,9 @@ class Fetcher:
         )
         self._retry = Retrying(
             stop=stop_after_attempt(max(1, retries + 1)),
-            wait=wait_exponential_jitter(multiplier=2, max=30),
+            wait=wait_random_exponential(multiplier=1.5, max=45),
             retry=retry_if_exception_type((httpx.TransportError, RetryableStatus)),
-            before_sleep=before_sleep_log(log, logging.WARNING),
+            before_sleep=_before_sleep,
             reraise=True,
         )
 
@@ -71,24 +83,27 @@ class Fetcher:
     def __exit__(self, *_exc: object) -> None:
         self.close()
 
-    def get(self, url: str) -> bytes:
-        return self._retry(self._get_once, url)
+    def get(self, url: str, headers: dict[str, str] | None = None) -> bytes:
+        return self._retry(self._get_once, url, headers)
 
-    def get_text(self, url: str) -> str:
-        return self.get(url).decode("utf-8", errors="replace")
+    def get_text(self, url: str, headers: dict[str, str] | None = None) -> str:
+        return self.get(url, headers).decode("utf-8", errors="replace")
 
-    def get_optional(self, url: str) -> bytes | None:
-        """GET a URL, returning None for a 404 (used for month/release probing)."""
+    def get_optional(self, url: str, headers: dict[str, str] | None = None) -> bytes | None:
+        """GET a URL, returning None for a 404 (used for optional boards)."""
         try:
-            return self.get(url)
+            return self.get(url, headers)
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code == 404:
                 return None
             raise
 
-    def _get_once(self, url: str) -> bytes:
-        response = self._client.get(url)
+    def _get_once(self, url: str, headers: dict[str, str] | None = None) -> bytes:
+        response = self._client.get(url, headers=headers)
         if response.status_code in RETRY_STATUS:
+            retry_after = response.headers.get("retry-after")
+            if retry_after and retry_after.isdigit():
+                logger.info("{} asked to retry after {}s", url, retry_after)
             raise RetryableStatus(response.status_code, url)
         response.raise_for_status()
         return response.content

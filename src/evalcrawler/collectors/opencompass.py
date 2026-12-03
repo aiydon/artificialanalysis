@@ -27,9 +27,10 @@ class OpenCompassCollector(Collector):
     spec = SourceSpec(
         id="opencompass",
         label="OpenCompass 司南",
-        group="OpenCompass",
+        group="综合",
         homepage="https://rank.opencompass.org.cn/leaderboard/llm",
         cadence="several times per week",
+        interval=12 * 60 * 60,
         datasets=(
             DatasetSpec(
                 dataset="opencompass_models",

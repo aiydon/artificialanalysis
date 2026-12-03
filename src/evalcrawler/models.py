@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class DatasetSpec(BaseModel):
@@ -16,6 +16,12 @@ class DatasetSpec(BaseModel):
 
 
 class SourceSpec(BaseModel):
+    """A leaderboard and its independent refresh policy.
+
+    ``interval`` is seconds between successful crawls.  ``proxy`` marks sources
+    that cannot be reached directly; their fetcher receives Settings.proxy.
+    """
+
     model_config = ConfigDict(frozen=True)
 
     id: str
@@ -24,6 +30,8 @@ class SourceSpec(BaseModel):
     homepage: str
     cadence: str
     datasets: tuple[DatasetSpec, ...]
+    interval: int = 24 * 60 * 60
+    proxy: bool = False
 
 
 class RawRef(BaseModel):
@@ -50,6 +58,18 @@ class DatasetBatch(BaseModel):
     raw: tuple[RawRef, ...] = ()
 
 
+class ChangeEvent(BaseModel):
+    """One inserted, updated or removed record, suitable for terminal output."""
+
+    model_config = ConfigDict(frozen=True)
+
+    dataset: str
+    key: str
+    change: Literal["insert", "update", "remove"]
+    observed_at: str
+    summary: str
+
+
 class DatasetStats(BaseModel):
     dataset: str
     ok: bool = True
@@ -60,6 +80,17 @@ class DatasetStats(BaseModel):
     removed: int = 0
     duration_ms: int = 0
     error: str | None = None
+    events: list[ChangeEvent] = Field(default_factory=list)
+
+
+class SourceState(BaseModel):
+    source: str
+    interval: int
+    last_attempt_at: str | None = None
+    last_success_at: str | None = None
+    next_due_at: str | None = None
+    last_error: str | None = None
+    records: int = 0
 
 
 class RunReport(BaseModel):
@@ -79,6 +110,7 @@ class RunReport(BaseModel):
     unchanged: int
     removed: int
     errors: dict[str, str]
+    sources: tuple[str, ...] = ()
 
     def summary_line(self, next_at: str | None = None) -> str:
         from datetime import datetime
@@ -101,4 +133,4 @@ class RunReport(BaseModel):
 
     def error_line(self) -> str:
         errors = [f"{name}: {message}" for name, message in self.errors.items()]
-        return "  errors: " + "; ".join(errors)[:800]
+        return "  errors: " + "; ".join(errors)[:1200]
